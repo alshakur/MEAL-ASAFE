@@ -1,0 +1,207 @@
+{
+  "entities": {
+    "UserWorkspace": {
+      "title": "UserWorkspace",
+      "description": "Root workspace metadata for an authenticated MEAL user (stores active selection without public PII).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the workspace owner."
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Display name shown in the cloud sync indicator."
+        },
+        "activeProjectId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Currently selected MEAL project ID."
+        },
+        "activeYear": {
+          "type": "integer",
+          "description": "Currently selected fiscal/operational year (e.g. 2026)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the workspace was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the workspace was last updated."
+        }
+      },
+      "required": ["uid", "displayName", "activeProjectId", "activeYear", "createdAt", "updatedAt"]
+    },
+    "MealProjectDoc": {
+      "title": "MealProjectDoc",
+      "description": "Metadata and available fiscal years for a single MEAL project owned by a user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner UID matching the parent user document."
+        },
+        "projectId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique identifier of the MEAL project."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Project display title."
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16,
+          "description": "Short project prefix code."
+        },
+        "organization": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Implementing organization or donor."
+        },
+        "country": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Intervention country or territory."
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Optional project scope description."
+        },
+        "availableYears": {
+          "type": "array",
+          "description": "List of configured years for this project (max 50)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "projectId", "name", "code", "organization", "country", "availableYears", "createdAt", "updatedAt"]
+    },
+    "ProjectYearDoc": {
+      "title": "ProjectYearDoc",
+      "description": "Complete active MEAL dataset for one project and fiscal year (activities, GAR indicators, milestones, financial journal, audit checklist, optional geo zones).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "projectId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "year": {
+          "type": "integer",
+          "description": "Fiscal year (2000-2100)."
+        },
+        "referenceDate": {
+          "type": "string",
+          "maxLength": 20,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "ISO reference cut-off date."
+        },
+        "dataset": {
+          "type": "object",
+          "description": "Structured MealDataset map with activities, indicators, schoolSessions, journalEntries, staffCost, milestones, auditChecklist, and optional customCommunes."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "projectId", "year", "referenceDate", "dataset", "createdAt", "updatedAt"]
+    },
+    "HistoryVersionDoc": {
+      "title": "HistoryVersionDoc",
+      "description": "Immutable audit trail snapshot created on workbook imports or major edits.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "projectId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "year": {
+          "type": "integer"
+        },
+        "versionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "timestamp": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "sourceName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "activitiesCount": {
+          "type": "integer"
+        },
+        "snapshot": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "projectId", "year", "versionId", "timestamp", "sourceName", "activitiesCount", "snapshot", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserWorkspace" },
+      "description": "Authenticated user's MEAL workspace preferences and active project/year pointer."
+    },
+    "/users/{userId}/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/MealProjectDoc" },
+      "description": "MEAL project definitions owned by userId."
+    },
+    "/users/{userId}/projects/{projectId}/years/{yearId}": {
+      "schema": { "$ref": "#/entities/ProjectYearDoc" },
+      "description": "Annual dataset (activities, GAR, journal, milestones, audit checklist, zones) for a project."
+    },
+    "/users/{userId}/projects/{projectId}/years/{yearId}/versions/{versionId}": {
+      "schema": { "$ref": "#/entities/HistoryVersionDoc" },
+      "description": "Append-only version snapshots for auditability and rollback."
+    }
+  }
+}

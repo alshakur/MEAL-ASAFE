@@ -1,0 +1,6 @@
+{
+  "name": "Voix EssentiELLES — Tableau de Bord MEAL ASAFE 2026",
+  "description": "Tableau de bord MEAL, audit qualité et traçabilité financière du projet Voix EssentiELLES (ASAFE Sénégal 2026).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
