@@ -1,11 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import * as XLSX from 'xlsx';
 import { CalendarPlus, FileDown, FileUp, FolderPlus, UploadCloud, X } from 'lucide-react';
 import { REFERENCE_DATE } from '../data/initialWorkbookData';
 import { Activity, HistoryVersion, MealDataset, MealProject } from '../types/meal';
 import { ComputedMealMetrics, formatDateFr, formatMoney } from '../utils/auditEngine';
 import { downloadExcelTemplate, downloadPeriodicReportHtml } from '../utils/exportUtils';
-import { MultiSheetImportPayload, parseWorkbookMultiSheet } from '../utils/workbookParser';
+import {
+  MultiSheetImportPayload,
+  parseWorkbookMultiSheet,
+  readWorkbookFromFile,
+} from '../utils/workbookParser';
 
 export type ImportPayload = MultiSheetImportPayload;
 export const parseWorkbookToActivities = parseWorkbookMultiSheet;
@@ -38,20 +41,16 @@ export const ImportModal: React.FC<ImportModalProps> = ({
 
   if (!open) return null;
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (ev) => {
-      try {
-        const data = new Uint8Array(ev.target?.result as ArrayBuffer);
-        const wb = XLSX.read(data, { type: 'array' });
-        setPayload(parseWorkbookMultiSheet(wb, file.name));
-      } catch (err) {
-        onError(`Erreur de lecture du fichier : ${(err as Error).message}`);
-      }
-    };
-    reader.readAsArrayBuffer(file);
+    try {
+      const wb = await readWorkbookFromFile(file);
+      setPayload(parseWorkbookMultiSheet(wb, file.name));
+    } catch (err) {
+      onError(`Erreur de lecture du fichier : ${(err as Error).message}`);
+    }
   };
 
   const cols = payload && payload.previewRows.length > 0 ? Object.keys(payload.previewRows[0]).slice(0, 7) : ['ID', 'Activité', 'Statut'];

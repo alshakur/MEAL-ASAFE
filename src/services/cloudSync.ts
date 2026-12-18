@@ -1,11 +1,15 @@
 import {
   collection,
   doc,
+  type DocumentData,
   getDoc,
   getDocs,
   limit,
   onSnapshot,
+  orderBy,
+  type Query,
   query,
+  type QuerySnapshot,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -365,6 +369,22 @@ export async function uploadPortfolioToCloud(
   }
 }
 
+async function getDocsWithIndexFallback(
+  indexedQuery: Query<DocumentData>,
+  fallbackQuery: Query<DocumentData>
+): Promise<QuerySnapshot<DocumentData>> {
+  try {
+    return await getDocs(indexedQuery);
+  } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    const msg = err instanceof Error ? err.message : String(err);
+    if (code === 'failed-precondition' || msg.includes('requires an index')) {
+      return await getDocs(fallbackQuery);
+    }
+    throw err;
+  }
+}
+
 export async function loadCloudPortfolio(uid: string): Promise<LoadedCloudPortfolio> {
   const safeUid = sanitizeDocId(uid);
   const userPath = `users/${safeUid}`;
@@ -389,12 +409,15 @@ export async function loadCloudPortfolio(uid: string): Promise<LoadedCloudPortfo
   const projectsPath = `users/${safeUid}/projects`;
   let projectDocs: Array<Record<string, unknown>> = [];
   try {
-    const pq = query(
-      collection(db, 'users', safeUid, 'projects'),
+    const baseProjectsRef = collection(db, 'users', safeUid, 'projects');
+    const indexedPq = query(
+      baseProjectsRef,
       where('ownerId', '==', safeUid),
+      orderBy('updatedAt', 'desc'),
       limit(50)
     );
-    const snap = await getDocs(pq);
+    const fallbackPq = query(baseProjectsRef, where('ownerId', '==', safeUid), limit(50));
+    const snap = await getDocsWithIndexFallback(indexedPq, fallbackPq);
     projectDocs = snap.docs.map((d) => ({ ...d.data(), _docId: d.id }));
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, projectsPath);
@@ -410,12 +433,15 @@ export async function loadCloudPortfolio(uid: string): Promise<LoadedCloudPortfo
     const yearsRecord: Record<number, ProjectYearData> = {};
 
     try {
-      const yq = query(
-        collection(db, 'users', safeUid, 'projects', projectId, 'years'),
+      const baseYearsRef = collection(db, 'users', safeUid, 'projects', projectId, 'years');
+      const indexedYq = query(
+        baseYearsRef,
         where('ownerId', '==', safeUid),
+        orderBy('year', 'asc'),
         limit(25)
       );
-      const ySnap = await getDocs(yq);
+      const fallbackYq = query(baseYearsRef, where('ownerId', '==', safeUid), limit(25));
+      const ySnap = await getDocsWithIndexFallback(indexedYq, fallbackYq);
 
       for (const yDocSnap of ySnap.docs) {
         const yd = yDocSnap.data();
@@ -426,12 +452,24 @@ export async function loadCloudPortfolio(uid: string): Promise<LoadedCloudPortfo
         const versionsPath = `users/${safeUid}/projects/${projectId}/years/${yearNum}/versions`;
         let history: HistoryVersion[] = [];
         try {
-          const vq = query(
-            collection(db, 'users', safeUid, 'projects', projectId, 'years', String(yearNum), 'versions'),
+          const baseVersionsRef = collection(
+            db,
+            'users',
+            safeUid,
+            'projects',
+            projectId,
+            'years',
+            String(yearNum),
+            'versions'
+          );
+          const indexedVq = query(
+            baseVersionsRef,
             where('ownerId', '==', safeUid),
+            orderBy('timestamp', 'desc'),
             limit(10)
           );
-          const vSnap = await getDocs(vq);
+          const fallbackVq = query(baseVersionsRef, where('ownerId', '==', safeUid), limit(10));
+          const vSnap = await getDocsWithIndexFallback(indexedVq, fallbackVq);
           history = vSnap.docs
             .map((vDoc) => {
               const vd = vDoc.data();

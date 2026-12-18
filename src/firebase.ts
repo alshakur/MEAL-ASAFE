@@ -1,5 +1,5 @@
-import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
+import { FirebaseApp, FirebaseOptions, getApp, getApps, initializeApp } from 'firebase/app';
+import { Auth, getAuth, GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
 import {
   doc,
   Firestore,
@@ -7,28 +7,73 @@ import {
   getFirestore,
   initializeFirestore,
 } from 'firebase/firestore';
-import firebaseConfig from '../firebase-applet-config.json';
+import localAppletConfig from '../firebase-applet-config.json';
 
-const app = initializeApp(firebaseConfig);
-
-function createFirestoreInstance(): Firestore {
-  try {
-    return initializeFirestore(
-      app,
-      { experimentalForceLongPolling: true },
-      firebaseConfig.firestoreDatabaseId
-    );
-  } catch {
-    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
-  }
+interface ResolvedFirebaseConfig extends FirebaseOptions {
+  projectId: string;
+  firestoreDatabaseId: string;
 }
 
-export const db = createFirestoreInstance();
-export const auth = getAuth(app);
+function readEnv(key: string): string {
+  const env = import.meta.env as Record<string, string | undefined>;
+  return (env[key] ?? '').trim();
+}
+
+export const firebaseConfig: ResolvedFirebaseConfig = {
+  apiKey: readEnv('VITE_FIREBASE_API_KEY') || localAppletConfig.apiKey,
+  authDomain: readEnv('VITE_FIREBASE_AUTH_DOMAIN') || localAppletConfig.authDomain,
+  projectId: readEnv('VITE_FIREBASE_PROJECT_ID') || localAppletConfig.projectId,
+  storageBucket: readEnv('VITE_FIREBASE_STORAGE_BUCKET') || localAppletConfig.storageBucket,
+  messagingSenderId:
+    readEnv('VITE_FIREBASE_MESSAGING_SENDER_ID') || localAppletConfig.messagingSenderId,
+  appId: readEnv('VITE_FIREBASE_APP_ID') || localAppletConfig.appId,
+  measurementId: readEnv('VITE_FIREBASE_MEASUREMENT_ID') || localAppletConfig.measurementId || undefined,
+  firestoreDatabaseId:
+    readEnv('VITE_FIREBASE_DATABASE_ID') || localAppletConfig.firestoreDatabaseId || '(default)',
+};
+
+// Singleton App instance to prevent duplicate-app initialization errors across HMR/re-imports
+function getOrInitFirebaseApp(): FirebaseApp {
+  if (getApps().length > 0) {
+    return getApp();
+  }
+  return initializeApp(firebaseConfig);
+}
+
+let cachedFirestore: Firestore | null = null;
+let cachedAuth: Auth | null = null;
+
+function getOrInitFirestore(appInstance: FirebaseApp): Firestore {
+  if (cachedFirestore) return cachedFirestore;
+  const dbId = firebaseConfig.firestoreDatabaseId;
+  try {
+    cachedFirestore =
+      dbId && dbId !== '(default)'
+        ? initializeFirestore(appInstance, { experimentalForceLongPolling: true }, dbId)
+        : initializeFirestore(appInstance, { experimentalForceLongPolling: true });
+  } catch {
+    cachedFirestore =
+      dbId && dbId !== '(default)'
+        ? getFirestore(appInstance, dbId)
+        : getFirestore(appInstance);
+  }
+  return cachedFirestore;
+}
+
+function getOrInitAuth(appInstance: FirebaseApp): Auth {
+  if (cachedAuth) return cachedAuth;
+  cachedAuth = getAuth(appInstance);
+  return cachedAuth;
+}
+
+export const firebaseApp: FirebaseApp = getOrInitFirebaseApp();
+export const db: Firestore = getOrInitFirestore(firebaseApp);
+export const auth: Auth = getOrInitAuth(firebaseApp);
+
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
-export const FIREBASE_CONSOLE_DB_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/firestore/databases/${firebaseConfig.firestoreDatabaseId}/data?openUpgradeDialog=true`;
+export const FIREBASE_CONSOLE_DB_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/firestore/databases/${encodeURIComponent(firebaseConfig.firestoreDatabaseId)}/data?openUpgradeDialog=true`;
 
 export enum OperationType {
   CREATE = 'create',
@@ -82,7 +127,10 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+let connectionTested = false;
 async function testConnection(): Promise<void> {
+  if (connectionTested) return;
+  connectionTested = true;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
@@ -100,4 +148,9 @@ export async function signInWithGoogle() {
 
 export async function signOutUser() {
   return signOut(auth);
+}
+
+export async function getFreshFirebaseIdToken(): Promise<string | null> {
+  if (!auth.currentUser) return null;
+  return auth.currentUser.getIdToken();
 }

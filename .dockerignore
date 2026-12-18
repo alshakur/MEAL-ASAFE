@@ -1,0 +1,11 @@
+node_modules
+dist
+.git
+.aistudio
+.env
+.env.*
+!.env.example
+*.log
+bun.lock
+firestore.rules.test.ts
+security_spec.md

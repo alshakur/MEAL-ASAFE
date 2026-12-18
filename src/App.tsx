@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
-import * as XLSX from 'xlsx';
 import {
   AlertTriangle,
   CalendarClock,
@@ -75,6 +74,7 @@ import {
 } from './types/meal';
 import { computeMetrics, formatDateFr } from './utils/auditEngine';
 import { downloadCsvTemplate, downloadExcelTemplate, exportToCsv, exportToExcel } from './utils/exportUtils';
+import { readWorkbookFromFile } from './utils/workbookParser';
 import { Module1Strategic } from './components/modules/Module1Strategic';
 import { Module2Performance } from './components/modules/Module2Performance';
 import { Module3Indicators } from './components/modules/Module3Indicators';
@@ -803,19 +803,28 @@ export default function App() {
   const navAlertCount = overdueAsafe + overdueMilestones;
   const forumSigned = Boolean(dataset.auditChecklist.find((c) => c.id === 'CHK-03')?.signed);
 
-  const handleQuickFile = (file: File) => {
-    const reader = new FileReader();
-    reader.onload = (ev) => {
-      try {
-        const data = new Uint8Array(ev.target?.result as ArrayBuffer);
-        const wb = XLSX.read(data, { type: 'array' });
-        setPendingPayload(parseWorkbookToActivities(wb, file.name));
+  const handleQuickFile = async (file: File) => {
+    try {
+      const wb = await readWorkbookFromFile(file);
+      const payload = parseWorkbookToActivities(wb, file.name);
+      const totalRecognized =
+        payload.extractedActivities.length +
+        payload.extractedIndicators.length +
+        payload.extractedMilestones.length +
+        payload.extractedJournal.length +
+        payload.extractedChecklist.length +
+        payload.extractedCommunes.length;
+
+      if (totalRecognized > 0) {
+        handleConfirmImport(payload, 'merge');
+      } else {
+        setPendingPayload(payload);
         setImportOpen(true);
-      } catch (err) {
-        notify(`Erreur de lecture : ${(err as Error).message}`);
+        notify('Aucune donnée MEAL reconnue automatiquement — vérifiez les colonnes dans la fenêtre d’import.');
       }
-    };
-    reader.readAsArrayBuffer(file);
+    } catch (err) {
+      notify(`Erreur de lecture (${file.name}) : ${(err as Error).message}`);
+    }
   };
 
   const handleConfirmImport = (payload: ReturnType<typeof parseWorkbookToActivities>, mode: 'merge' | 'replace') => {
@@ -827,17 +836,79 @@ export default function App() {
       version: nextVer,
     };
 
+    const pickNonEmpty = (incoming: string | undefined, fallback: string | undefined): string =>
+      incoming && incoming.trim().length > 0 ? incoming : fallback || '';
+
+    const stageProvidedSet = new Set(payload.activityStageProvidedIds || []);
+
     if (payload.extractedActivities.length > 0) {
       if (mode === 'replace') {
-        nextDataset.activities = payload.extractedActivities;
+        nextDataset.activities = payload.extractedActivities.map((imp) => ({
+          ...imp,
+          objective: imp.objective || `Activité importée (${payload.fileName})`,
+          targetDesc: imp.targetDesc || 'À préciser',
+          responsableAsafe: imp.responsableAsafe || 'À assigner',
+          responsableTracker: imp.responsableTracker || 'À assigner',
+          statusAsafe: imp.statusAsafe || 'Planifiée',
+          statusTracker: imp.statusTracker || 'Planifiée',
+          zones: imp.zones.length > 0 ? imp.zones : ['Zone à préciser'],
+          livrableTracker: imp.livrableTracker || imp.title,
+        }));
       } else {
         const byId = new Map(nextDataset.activities.map((a) => [a.id, a]));
+        const idByCode = new Map(nextDataset.activities.map((a) => [a.code.trim().toLowerCase(), a.id]));
         payload.extractedActivities.forEach((imp) => {
-          if (byId.has(imp.id)) {
-            const prev = byId.get(imp.id)!;
-            byId.set(imp.id, { ...prev, ...imp, budgetPrevu: imp.budgetPrevu ?? prev.budgetPrevu });
+          const matchedId = byId.has(imp.id)
+            ? imp.id
+            : idByCode.get(imp.code.trim().toLowerCase());
+          const prev = matchedId ? byId.get(matchedId) : undefined;
+          if (prev) {
+            const hasStages = stageProvidedSet.has(imp.id);
+            byId.set(prev.id, {
+              ...prev,
+              code: pickNonEmpty(imp.code, prev.code),
+              title: pickNonEmpty(imp.title, prev.title),
+              shortTitle: pickNonEmpty(imp.shortTitle, prev.shortTitle),
+              objective: pickNonEmpty(imp.objective, prev.objective),
+              targetDesc: pickNonEmpty(imp.targetDesc, prev.targetDesc),
+              responsableAsafe: pickNonEmpty(imp.responsableAsafe, prev.responsableAsafe),
+              responsableTracker: pickNonEmpty(imp.responsableTracker, prev.responsableTracker),
+              statusAsafe: pickNonEmpty(imp.statusAsafe, prev.statusAsafe),
+              statusTracker: pickNonEmpty(imp.statusTracker, prev.statusTracker),
+              zones: imp.zones.length > 0 ? imp.zones : prev.zones,
+              regionTracker: pickNonEmpty(imp.regionTracker, prev.regionTracker),
+              echeanceAsafe: pickNonEmpty(imp.echeanceAsafe, prev.echeanceAsafe),
+              dateDebut: pickNonEmpty(imp.dateDebut, prev.dateDebut),
+              dateFin: pickNonEmpty(imp.dateFin, prev.dateFin),
+              budgetPrevu: imp.budgetPrevu !== null ? imp.budgetPrevu : prev.budgetPrevu,
+              budgetEngage: imp.budgetEngage !== null ? imp.budgetEngage : prev.budgetEngage,
+              budgetExecute: imp.budgetExecute !== null ? imp.budgetExecute : prev.budgetExecute,
+              beneficiairesPrevus:
+                imp.beneficiairesPrevus !== null ? imp.beneficiairesPrevus : prev.beneficiairesPrevus,
+              beneficiairesPrevusNote: pickNonEmpty(
+                imp.beneficiairesPrevusNote,
+                prev.beneficiairesPrevusNote
+              ),
+              beneficiairesTouches:
+                imp.beneficiairesTouches !== null ? imp.beneficiairesTouches : prev.beneficiairesTouches,
+              livrableTracker: pickNonEmpty(imp.livrableTracker, prev.livrableTracker),
+              preuve: pickNonEmpty(imp.preuve, prev.preuve),
+              risques: pickNonEmpty(imp.risques, prev.risques),
+              prochaineAction: pickNonEmpty(imp.prochaineAction, prev.prochaineAction),
+              stages: hasStages ? imp.stages : prev.stages,
+            });
           } else {
-            byId.set(imp.id, imp);
+            byId.set(imp.id, {
+              ...imp,
+              objective: imp.objective || `Activité importée (${payload.fileName})`,
+              targetDesc: imp.targetDesc || 'À préciser',
+              responsableAsafe: imp.responsableAsafe || 'À assigner',
+              responsableTracker: imp.responsableTracker || 'À assigner',
+              statusAsafe: imp.statusAsafe || 'Planifiée',
+              statusTracker: imp.statusTracker || 'Planifiée',
+              zones: imp.zones.length > 0 ? imp.zones : ['Zone à préciser'],
+              livrableTracker: imp.livrableTracker || imp.title,
+            });
           }
         });
         nextDataset.activities = Array.from(byId.values());
@@ -849,7 +920,26 @@ export default function App() {
         nextDataset.indicators = payload.extractedIndicators;
       } else {
         const byId = new Map(nextDataset.indicators.map((i) => [i.id, i]));
-        payload.extractedIndicators.forEach((ind) => byId.set(ind.id, ind));
+        payload.extractedIndicators.forEach((ind) => {
+          const prev = byId.get(ind.id);
+          if (prev) {
+            const nextRealized = ind.realized !== null ? ind.realized : prev.realized;
+            byId.set(ind.id, {
+              ...prev,
+              activityId: pickNonEmpty(ind.activityId, prev.activityId),
+              level: ind.level || prev.level,
+              label: pickNonEmpty(ind.label, prev.label),
+              baseline: ind.baseline !== null ? ind.baseline : prev.baseline,
+              target: ind.target !== null ? ind.target : prev.target,
+              unit: pickNonEmpty(ind.unit, prev.unit),
+              realized: nextRealized,
+              source: pickNonEmpty(ind.source, prev.source),
+              verified: nextRealized !== null,
+            });
+          } else {
+            byId.set(ind.id, ind);
+          }
+        });
         nextDataset.indicators = Array.from(byId.values());
       }
     }
@@ -859,7 +949,25 @@ export default function App() {
         nextDataset.milestones = payload.extractedMilestones;
       } else {
         const byId = new Map(nextDataset.milestones.map((m) => [m.id, m]));
-        payload.extractedMilestones.forEach((ms) => byId.set(ms.id, ms));
+        payload.extractedMilestones.forEach((ms) => {
+          const prev = byId.get(ms.id);
+          if (prev) {
+            byId.set(ms.id, {
+              ...prev,
+              monthGroup: pickNonEmpty(ms.monthGroup, prev.monthGroup),
+              activityCode: pickNonEmpty(ms.activityCode, prev.activityCode),
+              label: pickNonEmpty(ms.label, prev.label),
+              dateText: pickNonEmpty(ms.dateText, prev.dateText),
+              isoDate: pickNonEmpty(ms.isoDate, prev.isoDate),
+              deliverable: pickNonEmpty(ms.deliverable, prev.deliverable),
+              owner: pickNonEmpty(ms.owner, prev.owner),
+              zone: pickNonEmpty(ms.zone, prev.zone),
+              mismatchMonth: ms.mismatchMonth,
+            });
+          } else {
+            byId.set(ms.id, ms);
+          }
+        });
         nextDataset.milestones = Array.from(byId.values());
       }
     }
@@ -869,7 +977,25 @@ export default function App() {
         nextDataset.journalEntries = payload.extractedJournal;
       } else {
         const byRow = new Map(nextDataset.journalEntries.map((j) => [j.row, j]));
-        payload.extractedJournal.forEach((j) => byRow.set(j.row, j));
+        payload.extractedJournal.forEach((j) => {
+          const prev = byRow.get(j.row);
+          if (prev) {
+            byRow.set(j.row, {
+              ...prev,
+              date: pickNonEmpty(j.date, prev.date),
+              rubrique: pickNonEmpty(j.rubrique, prev.rubrique),
+              libelleRubrique: pickNonEmpty(j.libelleRubrique, prev.libelleRubrique),
+              beneficiaire: pickNonEmpty(j.beneficiaire, prev.beneficiaire),
+              libelleDepense: pickNonEmpty(j.libelleDepense, prev.libelleDepense),
+              refPiece: pickNonEmpty(j.refPiece, prev.refPiece),
+              montant: j.montant,
+              mode: pickNonEmpty(j.mode, prev.mode),
+              commentaires: pickNonEmpty(j.commentaires, prev.commentaires),
+            });
+          } else {
+            byRow.set(j.row, j);
+          }
+        });
         nextDataset.journalEntries = Array.from(byRow.values()).sort((a, b) => a.row - b.row);
       }
     }
@@ -888,7 +1014,8 @@ export default function App() {
       if (mode === 'replace') {
         nextDataset.customCommunes = payload.extractedCommunes;
       } else {
-        const currentGeo = nextDataset.customCommunes !== undefined ? nextDataset.customCommunes : OFFICIAL_GEO_COMMUNES;
+        const currentGeo =
+          nextDataset.customCommunes !== undefined ? nextDataset.customCommunes : OFFICIAL_GEO_COMMUNES;
         const byName = new Map(currentGeo.map((g) => [g.name, g]));
         payload.extractedCommunes.forEach((g) => byName.set(g.name, g));
         nextDataset.customCommunes = Array.from(byName.values());
@@ -911,8 +1038,17 @@ export default function App() {
     }
     setImportOpen(false);
     setPendingPayload(null);
+
+    const updatedParts: string[] = [];
+    if (payload.extractedActivities.length > 0) updatedParts.push(`${payload.extractedActivities.length} act.`);
+    if (payload.extractedIndicators.length > 0) updatedParts.push(`${payload.extractedIndicators.length} ind.`);
+    if (payload.extractedMilestones.length > 0) updatedParts.push(`${payload.extractedMilestones.length} jalons`);
+    if (payload.extractedJournal.length > 0) updatedParts.push(`${payload.extractedJournal.length} écritures`);
+    if (payload.extractedChecklist.length > 0) updatedParts.push(`${payload.extractedChecklist.length} pièces`);
+    if (payload.extractedCommunes.length > 0) updatedParts.push(`${payload.extractedCommunes.length} zones`);
+
     notify(
-      `Import réussi (${nextVer}) : ${nextDataset.activities.length} act., ${nextDataset.indicators.length} ind., ${nextDataset.journalEntries.length} écritures.`
+      `Actualisation réussie (${nextVer} · ${payload.fileName}) : ${updatedParts.join(', ')} pris en charge.`
     );
   };
 
@@ -1725,7 +1861,8 @@ export default function App() {
                 accept=".xlsx,.xls,.csv"
                 onChange={(e) => {
                   const f = e.target.files?.[0];
-                  if (f) handleQuickFile(f);
+                  e.target.value = '';
+                  if (f) void handleQuickFile(f);
                 }}
                 className="hidden"
               />
@@ -1875,7 +2012,10 @@ export default function App() {
               metrics={metrics}
               projectId={activeProject.id}
               projectName={activeProject.name}
+              projectCode={activeProject.code}
               activeYear={activeYearData.year}
+              isAuthenticated={Boolean(cloudUser)}
+              onRequestSignIn={handleCloudSignIn}
               onOpenReportModal={() => setReportOpen(true)}
             />
           )}
