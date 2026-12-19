@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -10,6 +11,19 @@ import { getAuth } from 'firebase-admin/auth';
 import { GoogleGenAI } from '@google/genai';
 
 type AnalysisFocus = 'executive' | 'risks' | 'audit';
+type ProtectedRole = 'me' | 'direction';
+
+interface ScryptHashRecord {
+  saltHex: string;
+  hashHex: string;
+}
+
+interface AuthTokenPayload {
+  jti: string;
+  role: ProtectedRole;
+  iat: number;
+  exp: number;
+}
 
 interface VerifiedUser {
   uid: string;
@@ -79,6 +93,160 @@ const adminApp =
       ? initializeApp({ projectId: FIREBASE_PROJECT_ID })
       : initializeApp();
 const adminAuth = getAuth(adminApp);
+
+// =============================================================================
+// Role-based password authentication (server-side only; scrypt + HMAC Bearer)
+// =============================================================================
+const AUTH_SESSION_SECRET =
+  process.env.AUTH_SESSION_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
+const AUTH_TOKEN_TTL_MS = 8 * 60 * 60 * 1000; // 8 hours
+const MIN_SETUP_PASSWORD_LENGTH = 8;
+const MAX_PASSWORD_LENGTH = 200;
+
+// In-memory claimed fallback hashes (used only when process.env passcode is unset)
+const claimedRoleHashes: Partial<Record<ProtectedRole, ScryptHashRecord>> = {};
+// In-memory revoked token JTIs (for explicit logout)
+const revokedTokenIds = new Map<string, number>();
+
+// IP-based brute-force protection for auth endpoints (10 attempts per 5 minutes)
+const AUTH_RATE_WINDOW_MS = 5 * 60 * 1000;
+const AUTH_RATE_MAX_ATTEMPTS = 10;
+const ipAuthAttempts = new Map<string, number[]>();
+
+function isAuthRateLimited(ipKey: string): boolean {
+  const now = Date.now();
+  const windowStart = now - AUTH_RATE_WINDOW_MS;
+  const recent = (ipAuthAttempts.get(ipKey) ?? []).filter((ts) => ts > windowStart);
+  if (recent.length >= AUTH_RATE_MAX_ATTEMPTS) {
+    ipAuthAttempts.set(ipKey, recent);
+    return true;
+  }
+  recent.push(now);
+  ipAuthAttempts.set(ipKey, recent);
+  return false;
+}
+
+function getEnvRolePassword(role: ProtectedRole): string {
+  const raw =
+    role === 'me'
+      ? process.env.ME_ACCESS_PASSWORD
+      : process.env.DIRECTION_ACCESS_PASSWORD;
+  return (raw ?? '').trim();
+}
+
+function hashPasswordScrypt(password: string): ScryptHashRecord {
+  const salt = crypto.randomBytes(16);
+  const derived = crypto.scryptSync(password, salt, 64);
+  return {
+    saltHex: salt.toString('hex'),
+    hashHex: derived.toString('hex'),
+  };
+}
+
+function verifyPasswordScrypt(password: string, record: ScryptHashRecord): boolean {
+  const salt = Buffer.from(record.saltHex, 'hex');
+  const expected = Buffer.from(record.hashHex, 'hex');
+  const candidate = crypto.scryptSync(password, salt, expected.length);
+  if (candidate.length !== expected.length) return false;
+  return crypto.timingSafeEqual(candidate, expected);
+}
+
+function verifyRolePassword(role: ProtectedRole, candidate: string): boolean {
+  const envPassword = getEnvRolePassword(role);
+  if (envPassword.length > 0) {
+    // Compare SHA-256 digests in constant time to avoid leaking password length
+    const expectedHash = crypto.createHash('sha256').update(envPassword, 'utf8').digest();
+    const candidateHash = crypto.createHash('sha256').update(candidate, 'utf8').digest();
+    return crypto.timingSafeEqual(expectedHash, candidateHash);
+  }
+  const stored = claimedRoleHashes[role];
+  if (!stored) return false;
+  return verifyPasswordScrypt(candidate, stored);
+}
+
+function getRoleCredentialStatus(role: ProtectedRole): { configured: boolean; source: 'env' | 'setup' | 'unset' } {
+  if (getEnvRolePassword(role).length > 0) {
+    return { configured: true, source: 'env' };
+  }
+  if (claimedRoleHashes[role]) {
+    return { configured: true, source: 'setup' };
+  }
+  return { configured: false, source: 'unset' };
+}
+
+function pruneRevokedTokens(): void {
+  const now = Date.now();
+  for (const [jti, exp] of revokedTokenIds.entries()) {
+    if (exp <= now) revokedTokenIds.delete(jti);
+  }
+}
+
+function issueRoleToken(role: ProtectedRole): { token: string; role: ProtectedRole; expiresAt: number } {
+  const now = Date.now();
+  const payload: AuthTokenPayload = {
+    jti: crypto.randomBytes(16).toString('hex'),
+    role,
+    iat: now,
+    exp: now + AUTH_TOKEN_TTL_MS,
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const signature = crypto
+    .createHmac('sha256', AUTH_SESSION_SECRET)
+    .update(encoded, 'utf8')
+    .digest('base64url');
+  return {
+    token: `${encoded}.${signature}`,
+    role,
+    expiresAt: payload.exp,
+  };
+}
+
+function verifyRoleToken(token: string): AuthTokenPayload | null {
+  if (!token || token.length > 2048) return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [encoded, signature] = parts;
+  if (!encoded || !signature) return null;
+
+  const expectedSig = crypto
+    .createHmac('sha256', AUTH_SESSION_SECRET)
+    .update(encoded, 'utf8')
+    .digest();
+  let actualSig: Buffer;
+  try {
+    actualSig = Buffer.from(signature, 'base64url');
+  } catch {
+    return null;
+  }
+  if (actualSig.length !== expectedSig.length) return null;
+  if (!crypto.timingSafeEqual(actualSig, expectedSig)) return null;
+
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as Partial<AuthTokenPayload>;
+    if (
+      typeof parsed.jti !== 'string' ||
+      (parsed.role !== 'me' && parsed.role !== 'direction') ||
+      typeof parsed.exp !== 'number' ||
+      typeof parsed.iat !== 'number'
+    ) {
+      return null;
+    }
+    if (parsed.exp <= Date.now()) return null;
+    pruneRevokedTokens();
+    if (revokedTokenIds.has(parsed.jti)) return null;
+    return parsed as AuthTokenPayload;
+  } catch {
+    return null;
+  }
+}
+
+function parseProtectedRole(val: unknown): ProtectedRole | null {
+  return val === 'me' || val === 'direction' ? val : null;
+}
+
+function getClientIpKey(req: Request): string {
+  return (req.ip || req.socket.remoteAddress || 'unknown').slice(0, 80);
+}
 
 // Rate limiter per authenticated UID (15 calls per 5-minute sliding window)
 const RATE_WINDOW_MS = 5 * 60 * 1000;
@@ -230,7 +398,144 @@ async function startServer(): Promise<void> {
       status: 'ok',
       firebaseProjectConfigured: Boolean(FIREBASE_PROJECT_ID),
       geminiConfigured: Boolean(getGeminiClient()),
+      authConfigured: {
+        me: getRoleCredentialStatus('me').configured,
+        direction: getRoleCredentialStatus('direction').configured,
+      },
     });
+  });
+
+  // Public credential readiness status (never reveals passwords or hashes)
+  app.get('/api/auth/status', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(200).json({
+      roles: {
+        me: getRoleCredentialStatus('me'),
+        direction: getRoleCredentialStatus('direction'),
+      },
+      minPasswordLength: MIN_SETUP_PASSWORD_LENGTH,
+    });
+  });
+
+  // One-time first-run password claim (locked once env var or initial hash is set)
+  app.post('/api/auth/setup', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (isAuthRateLimited(getClientIpKey(req))) {
+      res.status(429).json({
+        error: 'Trop de tentatives. Patientez quelques minutes avant de réessayer.',
+      });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const role = parseProtectedRole(body.role);
+    const password = typeof body.password === 'string' ? body.password : '';
+    const confirmPassword = typeof body.confirmPassword === 'string' ? body.confirmPassword : '';
+
+    if (!role) {
+      res.status(400).json({ error: 'Profil invalide (Chargé S&E ou Direction requis).' });
+      return;
+    }
+    const status = getRoleCredentialStatus(role);
+    if (status.configured) {
+      res.status(409).json({
+        error:
+          status.source === 'env'
+            ? 'Le mot de passe de ce profil est déjà géré par les variables serveur.'
+            : 'Le mot de passe initial de ce profil a déjà été défini.',
+      });
+      return;
+    }
+    if (password.length < MIN_SETUP_PASSWORD_LENGTH) {
+      res.status(400).json({
+        error: `Le mot de passe doit contenir au moins ${MIN_SETUP_PASSWORD_LENGTH} caractères.`,
+      });
+      return;
+    }
+    if (password.length > MAX_PASSWORD_LENGTH) {
+      res.status(400).json({ error: 'Mot de passe trop long.' });
+      return;
+    }
+    if (password !== confirmPassword) {
+      res.status(400).json({ error: 'Les deux mots de passe ne correspondent pas.' });
+      return;
+    }
+
+    claimedRoleHashes[role] = hashPasswordScrypt(password);
+    const issued = issueRoleToken(role);
+    res.status(201).json(issued);
+  });
+
+  // Role login verifying password strictly on server
+  app.post('/api/auth/login', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (isAuthRateLimited(getClientIpKey(req))) {
+      res.status(429).json({
+        error: 'Trop de tentatives de connexion. Patientez quelques minutes.',
+      });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const role = parseProtectedRole(body.role);
+    const password = typeof body.password === 'string' ? body.password : '';
+
+    if (!role) {
+      res.status(400).json({ error: 'Profil invalide (Chargé S&E ou Direction requis).' });
+      return;
+    }
+    const status = getRoleCredentialStatus(role);
+    if (!status.configured) {
+      res.status(409).json({
+        error: 'Aucun mot de passe défini pour ce profil. Effectuez la configuration initiale.',
+        needsSetup: true,
+      });
+      return;
+    }
+    if (!password || password.length > MAX_PASSWORD_LENGTH || !verifyRolePassword(role, password)) {
+      res.status(401).json({
+        error: 'Mot de passe incorrect pour ce profil.',
+      });
+      return;
+    }
+
+    const issued = issueRoleToken(role);
+    res.status(200).json(issued);
+  });
+
+  // Verify active Bearer role session token
+  app.get('/api/auth/session', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({ valid: false, error: 'Jeton de session manquant.' });
+      return;
+    }
+    const token = authHeader.slice('Bearer '.length).trim();
+    const verified = verifyRoleToken(token);
+    if (!verified) {
+      res.status(401).json({ valid: false, error: 'Session expirée ou invalide.' });
+      return;
+    }
+    res.status(200).json({
+      valid: true,
+      role: verified.role,
+      expiresAt: verified.exp,
+    });
+  });
+
+  // Explicit logout invalidates the current Bearer token on the server
+  app.post('/api/auth/logout', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      const token = authHeader.slice('Bearer '.length).trim();
+      const verified = verifyRoleToken(token);
+      if (verified) {
+        revokedTokenIds.set(verified.jti, verified.exp);
+      }
+    }
+    res.status(200).json({ ok: true });
   });
 
   app.post('/api/gemini/analyze', requireFirebaseAuth, async (req, res) => {

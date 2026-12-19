@@ -76,8 +76,9 @@ import {
 } from './types/meal';
 import { computeMetrics, formatDateFr } from './utils/auditEngine';
 import { downloadCsvTemplate, downloadExcelTemplate, exportToCsv, exportToExcel } from './utils/exportUtils';
-import { loadSavedRoleMode, ROLE_ORDER, ROLE_PERMISSIONS, saveRoleMode } from './utils/permissions';
+import { ROLE_PERMISSIONS } from './utils/permissions';
 import { readWorkbookFromFile } from './utils/workbookParser';
+import { AuthSession, LoginPage } from './components/LoginPage';
 import { Module1Strategic } from './components/modules/Module1Strategic';
 import { Module2Performance } from './components/modules/Module2Performance';
 import { Module3Indicators } from './components/modules/Module3Indicators';
@@ -191,7 +192,9 @@ export default function App() {
   const referenceDate = activeYearData.referenceDate;
 
   const [currentModule, setCurrentModule] = useState<ModuleId>('m1');
-  const [roleMode, setRoleMode] = useState<RoleMode>(() => loadSavedRoleMode());
+  // Session token is kept strictly in React memory (never localStorage/sessionStorage)
+  const [authSession, setAuthSession] = useState<AuthSession | null>(null);
+  const roleMode: RoleMode = authSession?.role ?? 'visitor';
   const [policyMode, setPolicyMode] = useState<AuditPolicyMode>('reinforced');
   const [selectedActivityId, setSelectedActivityId] = useState<string>(dataset.activities[0]?.id || 'VE-001');
   const [filters, setFilters] = useState<GlobalFilters>({
@@ -223,8 +226,52 @@ export default function App() {
     [perms]
   );
 
+  const handleLogoutSession = useCallback(
+    async (reason?: string) => {
+      const activeToken = authSession?.token;
+      setAuthSession(null);
+      setSidebarOpen(false);
+      setExportMenuOpen(false);
+      setImportOpen(false);
+      setPendingPayload(null);
+      setHistoryOpen(false);
+      setReportOpen(false);
+      setNewActivityOpen(false);
+      setNewProjectOpen(false);
+      setNewYearOpen(false);
+      setDragOver(false);
+      setCurrentModule('m1');
+      if (reason) {
+        setToastMsg(reason);
+      }
+      if (activeToken) {
+        try {
+          await fetch('/api/auth/logout', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${activeToken}` },
+          });
+        } catch {
+          // Ignore network errors during logout cleanup
+        }
+      }
+    },
+    [authSession?.token]
+  );
+
   useEffect(() => {
-    saveRoleMode(roleMode);
+    if (!authSession?.token || !authSession.expiresAt) return;
+    const remainingMs = authSession.expiresAt - Date.now();
+    if (remainingMs <= 0) {
+      void handleLogoutSession('Session expirée. Veuillez vous reconnecter.');
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void handleLogoutSession('Session expirée. Veuillez vous reconnecter.');
+    }, remainingMs);
+    return () => window.clearTimeout(timer);
+  }, [authSession, handleLogoutSession]);
+
+  useEffect(() => {
     if (!perms.visibleModules.includes(currentModule)) {
       setCurrentModule('m1');
     }
@@ -1444,6 +1491,39 @@ export default function App() {
     filters.activityId !== 'ALL' ||
     filters.period !== 'ALL';
 
+  if (!authSession) {
+    return (
+      <>
+        <LoginPage
+          projectName={activeProject.name}
+          projectCode={activeProject.code}
+          organization={activeProject.organization}
+          country={activeProject.country}
+          activeYear={activeYearData.year}
+          darkMode={darkMode}
+          onToggleDarkMode={() => setDarkMode((d) => !d)}
+          onAuthenticated={(session) => {
+            setAuthSession(session);
+            setCurrentModule('m1');
+            const label = ROLE_PERMISSIONS[session.role].label;
+            notify(`Connexion réussie — profil ${label}.`);
+          }}
+          onEnterVisitor={() => {
+            setAuthSession({ role: 'visitor', token: null, expiresAt: null });
+            setCurrentModule('m1');
+            notify('Accès Visiteur activé (lecture seule).');
+          }}
+        />
+        {toastMsg && (
+          <div className="no-print fixed bottom-5 right-5 z-50 px-4 py-3 rounded-xl bg-[#091E3A] text-white text-xs font-medium shadow-xl border border-teal-500/40 flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-teal-400 shrink-0" />
+            <span>{toastMsg}</span>
+          </div>
+        )}
+      </>
+    );
+  }
+
   return (
     <div className="min-h-screen flex flex-col lg:flex-row ambient-grid-canvas text-slate-900 dark:text-slate-200">
       {/* Mobile Sidebar Overlay */}
@@ -1548,54 +1628,34 @@ export default function App() {
             </select>
           </div>
 
-          {/* 3-Role Perspective Switcher */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-[10px] text-slate-400 uppercase tracking-wider font-semibold">
-              <span>Profil d’accès</span>
-              <span
-                className={`normal-case tracking-normal font-mono-num ${
-                  roleMode === 'me'
-                    ? 'text-teal-400'
-                    : roleMode === 'direction'
-                    ? 'text-amber-400'
-                    : 'text-sky-400'
-                }`}
+          {/* Authenticated Profile Summary & Switch/Logout */}
+          <div className="rounded-md border border-slate-400/15 bg-[#050B13] p-2.5 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[11px] font-bold text-white truncate">
+                  {perms.label}
+                </div>
+                <div
+                  className={`text-[10px] font-mono-num ${
+                    roleMode === 'me'
+                      ? 'text-teal-400'
+                      : roleMode === 'direction'
+                      ? 'text-amber-400'
+                      : 'text-sky-400'
+                  }`}
+                >
+                  {perms.scopeBadge}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleLogoutSession('Déconnexion effectuée.')}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-400/20 bg-white/[0.04] hover:bg-white/[0.1] text-slate-200 text-[10.5px] font-medium whitespace-nowrap shrink-0 transition-colors"
+                title="Se déconnecter et revenir à l’écran de connexion"
               >
-                {perms.scopeBadge}
-              </span>
-            </div>
-            <div
-              role="radiogroup"
-              aria-label="Choisir la vue utilisateur"
-              className="grid grid-cols-3 gap-0.5 bg-[#050B13] border border-slate-400/15 p-0.5 rounded-md"
-            >
-              {ROLE_ORDER.map((r) => {
-                const rp = ROLE_PERMISSIONS[r];
-                const isActive = roleMode === r;
-                const activeBg =
-                  r === 'me'
-                    ? 'bg-teal-600 text-white'
-                    : r === 'direction'
-                    ? 'bg-amber-600 text-white'
-                    : 'bg-sky-600 text-white';
-                return (
-                  <button
-                    key={r}
-                    type="button"
-                    role="radio"
-                    aria-checked={isActive}
-                    onClick={() => {
-                      setRoleMode(r);
-                      notify(`Vue ${rp.label} activée (${rp.scopeBadge.toLowerCase()}).`);
-                    }}
-                    className={`px-1 py-1 rounded text-[10.5px] font-semibold whitespace-nowrap transition-colors ${
-                      isActive ? activeBg : 'text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    {rp.shortLabel}
-                  </button>
-                );
-              })}
+                <LogOut className="w-3 h-3" />
+                <span>Changer</span>
+              </button>
             </div>
             <p className="text-[10px] text-slate-400 leading-snug">{perms.summary}</p>
           </div>
@@ -1954,6 +2014,17 @@ export default function App() {
                 aria-label="Basculer thème clair/sombre"
               >
                 {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleLogoutSession('Session fermée.')}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-400/15 bg-white dark:bg-white/[0.04] hover:bg-rose-50 dark:hover:bg-rose-950/30 hover:border-rose-300 dark:hover:border-rose-800/60 text-slate-700 dark:text-slate-300 hover:text-rose-700 dark:hover:text-rose-300 text-[11px] font-semibold whitespace-nowrap shrink-0 transition-colors"
+                title="Verrouiller / Déconnexion"
+                aria-label="Se déconnecter"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span className="hidden md:inline">Déconnexion</span>
               </button>
             </div>
           </div>
