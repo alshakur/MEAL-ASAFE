@@ -78,6 +78,7 @@ import { computeMetrics, formatDateFr } from './utils/auditEngine';
 import { downloadCsvTemplate, downloadExcelTemplate, exportToCsv, exportToExcel } from './utils/exportUtils';
 import { ROLE_PERMISSIONS } from './utils/permissions';
 import { readWorkbookFromFile } from './utils/workbookParser';
+import { resolveApiUrl } from './utils/api';
 import { AuthSession, LoginPage } from './components/LoginPage';
 import { Module1Strategic } from './components/modules/Module1Strategic';
 import { Module2Performance } from './components/modules/Module2Performance';
@@ -246,7 +247,7 @@ export default function App() {
       }
       if (activeToken) {
         try {
-          await fetch('/api/auth/logout', {
+          await fetch(resolveApiUrl('/api/auth/logout'), {
             method: 'POST',
             headers: { Authorization: `Bearer ${activeToken}` },
           });
@@ -259,7 +260,7 @@ export default function App() {
   );
 
   useEffect(() => {
-    if (!authSession?.token || !authSession.expiresAt) return;
+    if (!authSession?.expiresAt) return;
     const remainingMs = authSession.expiresAt - Date.now();
     if (remainingMs <= 0) {
       void handleLogoutSession('Session expirée. Veuillez vous reconnecter.');
@@ -1513,6 +1514,11 @@ export default function App() {
             setCurrentModule('m1');
             notify('Accès Visiteur activé (lecture seule).');
           }}
+          cloudAuthReady={authReady}
+          cloudUserEmail={cloudUser?.email || cloudUser?.displayName || null}
+          cloudSyncing={syncStatus === 'syncing'}
+          onCloudSignIn={() => void handleCloudSignIn()}
+          onCloudSignOut={() => void handleCloudSignOut()}
         />
         {toastMsg && (
           <div className="no-print fixed bottom-5 right-5 z-50 px-4 py-3 rounded-xl bg-[#091E3A] text-white text-xs font-medium shadow-xl border border-teal-500/40 flex items-center gap-2">

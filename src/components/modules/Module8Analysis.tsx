@@ -10,6 +10,7 @@ import {
   ThumbsUp,
 } from 'lucide-react';
 import { getFreshFirebaseIdToken } from '../../firebase';
+import { isStaticApiUnavailable, parseJsonResponse, resolveApiUrl } from '../../utils/api';
 import { AnalysisFocus } from '../../types/meal';
 import { ComputedMealMetrics, formatMoney } from '../../utils/auditEngine';
 
@@ -84,7 +85,7 @@ export const Module8Analysis: React.FC<Module8AnalysisProps> = ({
         return;
       }
 
-      const response = await fetch('/api/gemini/analyze', {
+      const response = await fetch(resolveApiUrl('/api/gemini/analyze'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -120,12 +121,23 @@ export const Module8Analysis: React.FC<Module8AnalysisProps> = ({
         }),
       });
 
-      const payload = (await response.json()) as Partial<GeminiResponsePayload> & {
-        error?: string;
-      };
-      if (!response.ok || !payload.analysis) {
+      const parsed = await parseJsonResponse<
+        Partial<GeminiResponsePayload> & { error?: string }
+      >(response);
+      if (isStaticApiUnavailable(parsed)) {
         throw new Error(
-          payload.error || `Erreur serveur HTTP ${response.status} lors de l'analyse.`
+          'Endpoint serveur /api/gemini/analyze indisponible sur cet hébergement statique (ex. GitHub Pages). Déployez server.ts (Cloud Run) ou configurez VITE_API_BASE_URL.'
+        );
+      }
+      if (!parsed.isJson || !parsed.data) {
+        throw new Error(
+          `Réponse serveur invalide (HTTP ${parsed.status}). Vérifiez le déploiement de l’API backend.`
+        );
+      }
+      const payload = parsed.data;
+      if (!parsed.ok || !payload.analysis) {
+        throw new Error(
+          payload.error || `Erreur serveur HTTP ${parsed.status} lors de l'analyse.`
         );
       }
 

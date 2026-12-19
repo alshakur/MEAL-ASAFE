@@ -2,16 +2,24 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
+  Cloud,
   Eye,
   EyeOff,
   KeyRound,
   Loader2,
   Lock,
+  LogOut,
   Moon,
   ShieldCheck,
   Sun,
 } from 'lucide-react';
 import { ROLE_PERMISSIONS } from '../utils/permissions';
+import { isStaticApiUnavailable, parseJsonResponse, resolveApiUrl } from '../utils/api';
+import {
+  getLocalAuthStatus,
+  loginLocalRolePassword,
+  setupLocalRolePassword,
+} from '../utils/localAuth';
 
 export type ProtectedRole = 'me' | 'direction';
 
@@ -44,6 +52,11 @@ interface LoginPageProps {
   onToggleDarkMode: () => void;
   onAuthenticated: (session: AuthSession) => void;
   onEnterVisitor: () => void;
+  cloudAuthReady?: boolean;
+  cloudUserEmail?: string | null;
+  cloudSyncing?: boolean;
+  onCloudSignIn?: () => void;
+  onCloudSignOut?: () => void;
 }
 
 export const LoginPage: React.FC<LoginPageProps> = ({
@@ -56,11 +69,17 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   onToggleDarkMode,
   onAuthenticated,
   onEnterVisitor,
+  cloudAuthReady = false,
+  cloudUserEmail = null,
+  cloudSyncing = false,
+  onCloudSignIn,
+  onCloudSignOut,
 }) => {
   const [selectedRole, setSelectedRole] = useState<ProtectedRole>('me');
   const [statusLoading, setStatusLoading] = useState(true);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [authStatus, setAuthStatus] = useState<AuthStatusResponse | null>(null);
+  const [authBackendMode, setAuthBackendMode] = useState<'server' | 'local-static'>('server');
 
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -73,12 +92,26 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     setStatusLoading(true);
     setStatusError(null);
     try {
-      const res = await fetch('/api/auth/status', { cache: 'no-store' });
-      if (!res.ok) {
-        throw new Error(`Statut serveur indisponible (${res.status}).`);
+      const res = await fetch(resolveApiUrl('/api/auth/status'), { cache: 'no-store' });
+      const parsed = await parseJsonResponse<AuthStatusResponse & { error?: string }>(res);
+
+      if (isStaticApiUnavailable(parsed)) {
+        // Static hosting fallback (e.g. GitHub Pages returning index.html or 404/405 for /api/*)
+        setAuthBackendMode('local-static');
+        setAuthStatus(getLocalAuthStatus());
+        return;
       }
-      const data = (await res.json()) as AuthStatusResponse;
-      setAuthStatus(data);
+
+      if (!parsed.isJson || !parsed.data) {
+        throw new Error(`Statut serveur invalide (HTTP ${parsed.status}).`);
+      }
+
+      if (!parsed.ok) {
+        throw new Error(parsed.data.error || `Statut serveur indisponible (${parsed.status}).`);
+      }
+
+      setAuthBackendMode('server');
+      setAuthStatus(parsed.data);
     } catch (err) {
       setStatusError(
         err instanceof Error
@@ -95,7 +128,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   }, [fetchAuthStatus]);
 
   const roleStatus = authStatus?.roles[selectedRole];
+  const meStatus = authStatus?.roles.me;
+  const directionStatus = authStatus?.roles.direction;
   const needsSetup = Boolean(authStatus && roleStatus && !roleStatus.configured);
+  const isTemporarySetup = Boolean(roleStatus && roleStatus.configured && roleStatus.source === 'setup');
   const minLen = authStatus?.minPasswordLength ?? 8;
 
   const handleRoleChange = (role: ProtectedRole) => {
@@ -129,27 +165,61 @@ export const LoginPage: React.FC<LoginPageProps> = ({
 
     setSubmitting(true);
     try {
+      if (authBackendMode === 'local-static') {
+        const result = needsSetup
+          ? await setupLocalRolePassword(selectedRole, password, confirmPassword)
+          : await loginLocalRolePassword(selectedRole, password);
+
+        if (!result.ok) {
+          if ('needsSetup' in result && result.needsSetup) {
+            setAuthStatus(getLocalAuthStatus());
+          }
+          setFormError(result.error);
+          return;
+        }
+
+        setAuthStatus(getLocalAuthStatus());
+        setPassword('');
+        setConfirmPassword('');
+        onAuthenticated({
+          role: selectedRole,
+          token: null,
+          expiresAt: result.expiresAt,
+        });
+        return;
+      }
+
       const endpoint = needsSetup ? '/api/auth/setup' : '/api/auth/login';
       const bodyPayload = needsSetup
         ? { role: selectedRole, password, confirmPassword }
         : { role: selectedRole, password };
 
-      const res = await fetch(endpoint, {
+      const res = await fetch(resolveApiUrl(endpoint), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(bodyPayload),
       });
 
-      const payload = (await res.json().catch(() => ({}))) as {
+      const parsed = await parseJsonResponse<{
         token?: string;
         role?: ProtectedRole;
         expiresAt?: number;
         error?: string;
         needsSetup?: boolean;
-      };
+      }>(res);
 
-      if (!res.ok || !payload.token || !payload.role) {
-        if (payload.needsSetup) {
+      if (isStaticApiUnavailable(parsed)) {
+        setAuthBackendMode('local-static');
+        setAuthStatus(getLocalAuthStatus());
+        setFormError(
+          'Aucun serveur /api détecté sur cet hébergement. Le mode local sécurisé (navigateur) a été activé — veuillez valider à nouveau.'
+        );
+        return;
+      }
+
+      const payload = parsed.data ?? {};
+      if (!parsed.ok || !payload.token || !payload.role) {
+        if (payload.needsSetup || parsed.status === 409) {
           await fetchAuthStatus();
         }
         setFormError(payload.error || 'Authentification refusée. Vérifiez vos identifiants.');
@@ -293,6 +363,20 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               >
                 <KeyRound className="w-3.5 h-3.5 shrink-0" />
                 <span>Suivi &amp; Évaluation</span>
+                {meStatus && (
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                      meStatus.configured
+                        ? isMe
+                          ? 'bg-emerald-200'
+                          : 'bg-emerald-400'
+                        : isMe
+                        ? 'bg-amber-200'
+                        : 'bg-amber-400'
+                    }`}
+                    title={meStatus.configured ? 'Mot de passe actif' : 'À activer'}
+                  />
+                )}
               </button>
               <button
                 type="button"
@@ -307,8 +391,45 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               >
                 <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
                 <span>Direction</span>
+                {directionStatus && (
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                      directionStatus.configured
+                        ? !isMe
+                          ? 'bg-emerald-200'
+                          : 'bg-emerald-400'
+                        : !isMe
+                        ? 'bg-amber-100'
+                        : 'bg-amber-400'
+                    }`}
+                    title={directionStatus.configured ? 'Mot de passe actif' : 'À activer'}
+                  />
+                )}
               </button>
             </div>
+
+            {authStatus && roleStatus && (
+              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 -mt-3 px-0.5">
+                <span className="flex items-center gap-1.5">
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                      roleStatus.configured ? 'bg-emerald-400' : 'bg-amber-400'
+                    }`}
+                  />
+                  <span>
+                    {authBackendMode === 'local-static'
+                      ? roleStatus.configured
+                        ? 'Mode statique (GitHub) : mot de passe local actif sur ce navigateur'
+                        : 'Mode statique (GitHub) : définissez un mot de passe local ci-dessous'
+                      : roleStatus.configured
+                      ? roleStatus.source === 'env'
+                        ? 'Protection active (secrets serveur permanents)'
+                        : 'Protection active (session serveur en mémoire)'
+                      : 'Protection inactive — définissez un mot de passe ci-dessous'}
+                  </span>
+                </span>
+              </div>
+            )}
 
             {statusLoading ? (
               <div className="py-10 flex items-center justify-center gap-2.5 text-xs text-slate-500 dark:text-slate-400">
@@ -333,7 +454,15 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               <form onSubmit={handleSubmit} className="space-y-4">
                 {needsSetup && (
                   <div className="rounded-lg border border-amber-300/80 dark:border-amber-600/40 bg-amber-50/80 dark:bg-amber-950/25 px-3.5 py-2.5 text-[11.5px] text-amber-900 dark:text-amber-200 leading-relaxed">
-                    Premier lancement : aucun mot de passe n’est encore configuré pour <strong>{activeRoleMeta.label}</strong>. Choisissez un mot de passe (min. {minLen} caractères) ; il sera haché et verrouillé côté serveur.
+                    {authBackendMode === 'local-static' ? (
+                      <>
+                        Hébergement statique sans serveur <span className="font-mono-num">/api</span> détecté : aucun mot de passe local n’est encore défini pour <strong>{activeRoleMeta.label}</strong> sur ce navigateur. Choisissez un mot de passe (min. {minLen} caractères) ; son empreinte salée sera enregistrée localement.
+                      </>
+                    ) : (
+                      <>
+                        Premier lancement : aucun mot de passe n’est encore configuré pour <strong>{activeRoleMeta.label}</strong>. Choisissez un mot de passe (min. {minLen} caractères) ; il sera haché et verrouillé côté serveur.
+                      </>
+                    )}
                   </div>
                 )}
 
@@ -455,19 +584,27 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                   )}
                 </button>
 
-                {needsSetup && (
+                {(needsSetup || isTemporarySetup || authBackendMode === 'local-static') && (
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                    Pour conserver ces mots de passe de façon permanente en production, définissez{' '}
-                    <span className="font-mono-num">ME_ACCESS_PASSWORD</span> et{' '}
-                    <span className="font-mono-num">DIRECTION_ACCESS_PASSWORD</span> dans les secrets serveur.
+                    {authBackendMode === 'local-static' ? (
+                      <>
+                        Protection locale uniquement sur ce navigateur. Pour une authentification serveur partagée et la synthèse IA, déployez <span className="font-mono-num">server.ts</span> (Cloud Run / Node) et configurez <span className="font-mono-num">VITE_API_BASE_URL</span>.
+                      </>
+                    ) : (
+                      <>
+                        Pour rendre les mots de passe permanents après redémarrage, configurez{' '}
+                        <span className="font-mono-num">ME_ACCESS_PASSWORD</span> et{' '}
+                        <span className="font-mono-num">DIRECTION_ACCESS_PASSWORD</span> dans les secrets serveur.
+                      </>
+                    )}
                   </p>
                 )}
               </form>
             )}
           </div>
 
-          {/* Visitor Read-Only Entry */}
-          <div className="space-y-3 pt-4 border-t border-slate-200 dark:border-slate-400/12">
+          {/* Visitor Read-Only Entry & Optional Firebase Cloud Auth */}
+          <div className="space-y-2.5 pt-4 border-t border-slate-200 dark:border-slate-400/12">
             <button
               type="button"
               onClick={onEnterVisitor}
@@ -476,6 +613,39 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               <Eye className="w-3.5 h-3.5 text-sky-500" />
               <span>Accéder en mode Visiteur (lecture seule)</span>
             </button>
+
+            {onCloudSignIn && (
+              <div className="flex items-center justify-between gap-3 px-1 pt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Cloud className={`w-3.5 h-3.5 shrink-0 ${cloudUserEmail ? 'text-emerald-400' : 'text-slate-400'}`} />
+                  <span className="truncate">
+                    {cloudUserEmail
+                      ? `Cloud Google : ${cloudUserEmail}`
+                      : 'Cloud Firestore & IA (Google) optionnel'}
+                  </span>
+                </div>
+                {cloudUserEmail && onCloudSignOut ? (
+                  <button
+                    type="button"
+                    onClick={onCloudSignOut}
+                    className="inline-flex items-center gap-1 text-slate-500 hover:text-rose-400 font-semibold whitespace-nowrap shrink-0 transition-colors"
+                  >
+                    <LogOut className="w-3 h-3" />
+                    <span>Délier</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={onCloudSignIn}
+                    disabled={!cloudAuthReady || cloudSyncing}
+                    className="inline-flex items-center gap-1 text-teal-600 dark:text-teal-400 hover:text-teal-500 font-semibold whitespace-nowrap shrink-0 transition-colors disabled:opacity-50"
+                  >
+                    {cloudSyncing && <Loader2 className="w-3 h-3 animate-spin" />}
+                    <span>Connecter Google</span>
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </section>
       </div>
