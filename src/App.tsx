@@ -11,6 +11,7 @@ import {
   CloudOff,
   Compass,
   Download,
+  Eye,
   FileDown,
   FileSpreadsheet,
   FileText,
@@ -29,6 +30,7 @@ import {
   RefreshCw,
   RotateCcw,
   ShieldAlert,
+  ShieldCheck,
   Sun,
   Target,
   Upload,
@@ -74,6 +76,7 @@ import {
 } from './types/meal';
 import { computeMetrics, formatDateFr } from './utils/auditEngine';
 import { downloadCsvTemplate, downloadExcelTemplate, exportToCsv, exportToExcel } from './utils/exportUtils';
+import { loadSavedRoleMode, ROLE_ORDER, ROLE_PERMISSIONS, saveRoleMode } from './utils/permissions';
 import { readWorkbookFromFile } from './utils/workbookParser';
 import { Module1Strategic } from './components/modules/Module1Strategic';
 import { Module2Performance } from './components/modules/Module2Performance';
@@ -188,7 +191,7 @@ export default function App() {
   const referenceDate = activeYearData.referenceDate;
 
   const [currentModule, setCurrentModule] = useState<ModuleId>('m1');
-  const [roleMode, setRoleMode] = useState<RoleMode>('direction');
+  const [roleMode, setRoleMode] = useState<RoleMode>(() => loadSavedRoleMode());
   const [policyMode, setPolicyMode] = useState<AuditPolicyMode>('reinforced');
   const [selectedActivityId, setSelectedActivityId] = useState<string>(dataset.activities[0]?.id || 'VE-001');
   const [filters, setFilters] = useState<GlobalFilters>({
@@ -213,6 +216,34 @@ export default function App() {
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [newYearOpen, setNewYearOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
+
+  const perms = ROLE_PERMISSIONS[roleMode];
+  const visibleModuleMeta = useMemo(
+    () => MODULE_META.filter((m) => perms.visibleModules.includes(m.id)),
+    [perms]
+  );
+
+  useEffect(() => {
+    saveRoleMode(roleMode);
+    if (!perms.visibleModules.includes(currentModule)) {
+      setCurrentModule('m1');
+    }
+    if (!perms.canImport) {
+      setImportOpen(false);
+      setPendingPayload(null);
+      setDragOver(false);
+    }
+    if (!perms.canCreateProjectYear) {
+      setNewProjectOpen(false);
+      setNewYearOpen(false);
+    }
+    if (perms.activityAccess !== 'full') {
+      setNewActivityOpen(false);
+    }
+    if (!perms.canViewHistory) {
+      setHistoryOpen(false);
+    }
+  }, [roleMode, perms, currentModule]);
 
   // Firebase Auth & Cloud Sync state
   const [authReady, setAuthReady] = useState(false);
@@ -804,6 +835,10 @@ export default function App() {
   const forumSigned = Boolean(dataset.auditChecklist.find((c) => c.id === 'CHK-03')?.signed);
 
   const handleQuickFile = async (file: File) => {
+    if (!perms.canImport) {
+      notify('Import réservé au Chargé S&E.');
+      return;
+    }
     try {
       const wb = await readWorkbookFromFile(file);
       const payload = parseWorkbookToActivities(wb, file.name);
@@ -828,40 +863,52 @@ export default function App() {
   };
 
   const handleConfirmImport = (payload: ReturnType<typeof parseWorkbookToActivities>, mode: 'merge' | 'replace') => {
-    const nextVer = `v${history.length + 1}.0`;
-    const nextDataset: MealDataset = JSON.parse(JSON.stringify(dataset));
-    nextDataset.meta = {
-      sourceName: payload.fileName,
-      importedAt: new Date().toISOString(),
-      version: nextVer,
-    };
+    if (!perms.canImport) {
+      notify('Import réservé au Chargé S&E.');
+      return;
+    }
+    try {
+      const nextVer = `v${history.length + 1}.0`;
+      const nextDataset: MealDataset = JSON.parse(JSON.stringify(dataset));
+      nextDataset.meta = {
+        sourceName: payload.fileName,
+        importedAt: new Date().toISOString(),
+        version: nextVer,
+      };
 
-    const pickNonEmpty = (incoming: string | undefined, fallback: string | undefined): string =>
-      incoming && incoming.trim().length > 0 ? incoming : fallback || '';
+      const pickNonEmpty = (incoming: string | undefined, fallback: string | undefined): string =>
+        incoming && incoming.trim().length > 0 ? incoming : fallback || '';
 
-    const stageProvidedSet = new Set(payload.activityStageProvidedIds || []);
+      const stageProvidedSet = new Set(payload.activityStageProvidedIds || []);
 
-    if (payload.extractedActivities.length > 0) {
-      if (mode === 'replace') {
-        nextDataset.activities = payload.extractedActivities.map((imp) => ({
-          ...imp,
-          objective: imp.objective || `Activité importée (${payload.fileName})`,
-          targetDesc: imp.targetDesc || 'À préciser',
-          responsableAsafe: imp.responsableAsafe || 'À assigner',
-          responsableTracker: imp.responsableTracker || 'À assigner',
-          statusAsafe: imp.statusAsafe || 'Planifiée',
-          statusTracker: imp.statusTracker || 'Planifiée',
-          zones: imp.zones.length > 0 ? imp.zones : ['Zone à préciser'],
-          livrableTracker: imp.livrableTracker || imp.title,
-        }));
-      } else {
-        const byId = new Map(nextDataset.activities.map((a) => [a.id, a]));
-        const idByCode = new Map(nextDataset.activities.map((a) => [a.code.trim().toLowerCase(), a.id]));
-        payload.extractedActivities.forEach((imp) => {
-          const matchedId = byId.has(imp.id)
-            ? imp.id
-            : idByCode.get(imp.code.trim().toLowerCase());
-          const prev = matchedId ? byId.get(matchedId) : undefined;
+      if (payload.extractedActivities.length > 0) {
+        if (mode === 'replace') {
+          nextDataset.activities = payload.extractedActivities.map((imp) => ({
+            ...imp,
+            objective: imp.objective || `Activité importée (${payload.fileName})`,
+            targetDesc: imp.targetDesc || 'À préciser',
+            responsableAsafe: imp.responsableAsafe || 'À assigner',
+            responsableTracker: imp.responsableTracker || 'À assigner',
+            statusAsafe: imp.statusAsafe || 'Planifiée',
+            statusTracker: imp.statusTracker || 'Planifiée',
+            zones: Array.isArray(imp.zones) && imp.zones.length > 0 ? imp.zones : ['Zone à préciser'],
+            livrableTracker: imp.livrableTracker || imp.title,
+          }));
+        } else {
+          const byId = new Map(nextDataset.activities.map((a) => [a.id, a]));
+          const idByCode = new Map(
+            nextDataset.activities
+              .filter((a) => String(a.code || '').trim().length > 0)
+              .map((a) => [String(a.code || '').trim().toLowerCase(), a.id])
+          );
+          payload.extractedActivities.forEach((imp) => {
+            const codeKey = String(imp.code || '').trim().toLowerCase();
+            const matchedId = byId.has(imp.id)
+              ? imp.id
+              : codeKey
+              ? idByCode.get(codeKey)
+              : undefined;
+            const prev = matchedId ? byId.get(matchedId) : undefined;
           if (prev) {
             const hasStages = stageProvidedSet.has(imp.id);
             byId.set(prev.id, {
@@ -1050,9 +1097,16 @@ export default function App() {
     notify(
       `Actualisation réussie (${nextVer} · ${payload.fileName}) : ${updatedParts.join(', ')} pris en charge.`
     );
+    } catch (err) {
+      notify(`Erreur lors de la mise à jour du tableau de bord : ${err instanceof Error ? err.message : String(err)}`);
+    }
   };
 
   const handleAddNewActivity = (act: Activity) => {
+    if (perms.activityAccess !== 'full') {
+      notify('Création d’activité réservée au Chargé S&E.');
+      return;
+    }
     const nextVer = `v${history.length + 1}.0`;
     const nextDataset: MealDataset = {
       ...dataset,
@@ -1075,27 +1129,55 @@ export default function App() {
   };
 
   const handleUpdateActivity = (updated: Activity) => {
+    if (perms.activityAccess === 'readonly') {
+      notify('Mode lecture seule : aucune modification autorisée.');
+      return;
+    }
     const nextVer = `v${history.length + 1}.0`;
+    const nextActivities = dataset.activities.map((a) => {
+      if (a.id !== updated.id) return a;
+      if (perms.activityAccess === 'restricted') {
+        // Direction can only validate ASAFE status, risks, and recommendation.
+        return {
+          ...a,
+          statusAsafe: updated.statusAsafe,
+          risques: updated.risques,
+          prochaineAction: updated.prochaineAction,
+        };
+      }
+      return updated;
+    });
     const nextDataset: MealDataset = {
       ...dataset,
       meta: { ...dataset.meta, version: nextVer },
-      activities: dataset.activities.map((a) => (a.id === updated.id ? updated : a)),
+      activities: nextActivities,
     };
     const nextHistory: HistoryVersion[] = [
       {
         versionId: nextVer,
         timestamp: new Date().toISOString(),
-        sourceName: `Édition activité ${updated.id}`,
+        sourceName:
+          perms.activityAccess === 'restricted'
+            ? `Annotation Direction ${updated.id}`
+            : `Édition activité ${updated.id}`,
         activitiesCount: nextDataset.activities.length,
         snapshot: JSON.parse(JSON.stringify(nextDataset)),
       },
       ...history,
     ];
     updateActiveYearState(nextDataset, nextHistory);
-    notify(`Activité ${updated.id} mise à jour.`);
+    notify(
+      perms.activityAccess === 'restricted'
+        ? `Annotation Direction enregistrée pour ${updated.id}.`
+        : `Activité ${updated.id} mise à jour.`
+    );
   };
 
   const handleDeleteActivity = (activityId: string) => {
+    if (perms.activityAccess !== 'full') {
+      notify('Suppression d’activité réservée au Chargé S&E.');
+      return;
+    }
     const nextVer = `v${history.length + 1}.0`;
     const remaining = dataset.activities.filter((a) => a.id !== activityId);
     const nextDataset: MealDataset = {
@@ -1121,6 +1203,10 @@ export default function App() {
   };
 
   const handleAddIndicator = (ind: Indicator) => {
+    if (!perms.canEditIndicators) {
+      notify('Modification des indicateurs réservée au Chargé S&E.');
+      return;
+    }
     const nextDataset: MealDataset = {
       ...dataset,
       indicators: [...dataset.indicators, ind],
@@ -1130,6 +1216,10 @@ export default function App() {
   };
 
   const handleUpdateIndicator = (ind: Indicator) => {
+    if (!perms.canEditIndicators) {
+      notify('Modification des indicateurs réservée au Chargé S&E.');
+      return;
+    }
     const nextDataset: MealDataset = {
       ...dataset,
       indicators: dataset.indicators.map((i) => (i.id === ind.id ? ind : i)),
@@ -1139,6 +1229,10 @@ export default function App() {
   };
 
   const handleDeleteIndicator = (indicatorId: string) => {
+    if (!perms.canEditIndicators) {
+      notify('Suppression d’indicateur réservée au Chargé S&E.');
+      return;
+    }
     const nextDataset: MealDataset = {
       ...dataset,
       indicators: dataset.indicators.filter((i) => i.id !== indicatorId),
@@ -1148,6 +1242,10 @@ export default function App() {
   };
 
   const handleAddCommune = (commune: GeoCommune) => {
+    if (!perms.canEditGeography) {
+      notify('Modification des zones géographiques réservée au Chargé S&E.');
+      return;
+    }
     const currentGeo = dataset.customCommunes !== undefined ? dataset.customCommunes : OFFICIAL_GEO_COMMUNES;
     const filtered = currentGeo.filter((c) => c.name.toLowerCase() !== commune.name.toLowerCase());
     const nextDataset: MealDataset = {
@@ -1159,6 +1257,10 @@ export default function App() {
   };
 
   const handleDeleteCommune = (name: string) => {
+    if (!perms.canEditGeography) {
+      notify('Suppression de zone géographique réservée au Chargé S&E.');
+      return;
+    }
     const currentGeo = dataset.customCommunes !== undefined ? dataset.customCommunes : OFFICIAL_GEO_COMMUNES;
     const nextDataset: MealDataset = {
       ...dataset,
@@ -1169,6 +1271,10 @@ export default function App() {
   };
 
   const handleAddMilestone = (ms: Milestone) => {
+    if (!perms.canEditMilestones) {
+      notify('Modification du calendrier réservée au Chargé S&E.');
+      return;
+    }
     const nextDataset: MealDataset = {
       ...dataset,
       milestones: [...dataset.milestones, ms],
@@ -1178,6 +1284,10 @@ export default function App() {
   };
 
   const handleUpdateMilestone = (ms: Milestone) => {
+    if (!perms.canEditMilestones) {
+      notify('Modification du calendrier réservée au Chargé S&E.');
+      return;
+    }
     const nextDataset: MealDataset = {
       ...dataset,
       milestones: dataset.milestones.map((m) => (m.id === ms.id ? ms : m)),
@@ -1187,6 +1297,10 @@ export default function App() {
   };
 
   const handleDeleteMilestone = (milestoneId: string) => {
+    if (!perms.canEditMilestones) {
+      notify('Suppression de jalon réservée au Chargé S&E.');
+      return;
+    }
     const nextDataset: MealDataset = {
       ...dataset,
       milestones: dataset.milestones.filter((m) => m.id !== milestoneId),
@@ -1196,6 +1310,10 @@ export default function App() {
   };
 
   const handleAssignCommune = (actId: string, commune: string) => {
+    if (!perms.canEditGeography) {
+      notify('Rattachement géographique réservé au Chargé S&E.');
+      return;
+    }
     const nextVer = `v${history.length + 1}.0`;
     const nextDataset: MealDataset = {
       ...dataset,
@@ -1228,6 +1346,10 @@ export default function App() {
     row: number,
     updates: Partial<Pick<JournalEntry, 'date' | 'beneficiaire' | 'commentaires'>>
   ) => {
+    if (!perms.canEditBudget) {
+      notify('Édition comptable réservée au Chargé S&E.');
+      return;
+    }
     const nextDataset: MealDataset = {
       ...dataset,
       journalEntries: dataset.journalEntries.map((e) => (e.row === row ? { ...e, ...updates } : e)),
@@ -1237,6 +1359,10 @@ export default function App() {
   };
 
   const handleAddJournalEntry = (entryWithoutRow: Omit<JournalEntry, 'row'>) => {
+    if (!perms.canEditBudget) {
+      notify('Ajout d’écriture comptable réservé au Chargé S&E.');
+      return;
+    }
     const nextRow = dataset.journalEntries.reduce((max, j) => Math.max(max, j.row), 0) + 1;
     const nextEntry: JournalEntry = { ...entryWithoutRow, row: nextRow };
     const nextDataset: MealDataset = {
@@ -1248,6 +1374,10 @@ export default function App() {
   };
 
   const handleDeleteJournalEntry = (row: number) => {
+    if (!perms.canEditBudget) {
+      notify('Suppression comptable réservée au Chargé S&E.');
+      return;
+    }
     const nextDataset: MealDataset = {
       ...dataset,
       journalEntries: dataset.journalEntries.filter((e) => e.row !== row),
@@ -1257,6 +1387,10 @@ export default function App() {
   };
 
   const handleToggleChecklistSigned = (checklistId: string) => {
+    if (!perms.canSignChecklist) {
+      notify('Signature de pièces réservée à la Direction ou au Chargé S&E.');
+      return;
+    }
     const nextDataset: MealDataset = {
       ...dataset,
       auditChecklist: dataset.auditChecklist.map((c) =>
@@ -1274,6 +1408,10 @@ export default function App() {
   };
 
   const handleAddChecklistItem = (itemWithoutId: Omit<AuditChecklistItem, 'id'>) => {
+    if (!perms.canManageChecklist) {
+      notify('Ajout de pièce justificative réservé au Chargé S&E.');
+      return;
+    }
     const nextNum = dataset.auditChecklist.length + 1;
     const id = `CHK-${String(nextNum).padStart(2, '0')}-${Date.now().toString(36).slice(-3)}`;
     const nextDataset: MealDataset = {
@@ -1285,6 +1423,10 @@ export default function App() {
   };
 
   const handleDeleteChecklistItem = (checklistId: string) => {
+    if (!perms.canManageChecklist) {
+      notify('Suppression de pièce justificative réservée au Chargé S&E.');
+      return;
+    }
     const nextDataset: MealDataset = {
       ...dataset,
       auditChecklist: dataset.auditChecklist.filter((c) => c.id !== checklistId),
@@ -1351,14 +1493,16 @@ export default function App() {
               <span className="text-[10px] text-slate-400 uppercase tracking-wider font-semibold">
                 Portefeuille ({projects.length})
               </span>
-              <button
-                type="button"
-                onClick={() => setNewProjectOpen(true)}
-                className="inline-flex items-center gap-1 text-[10px] text-teal-400 hover:text-teal-300 font-semibold whitespace-nowrap shrink-0"
-              >
-                <FolderPlus className="w-3 h-3" />
-                <span>+ Projet</span>
-              </button>
+              {perms.canCreateProjectYear && (
+                <button
+                  type="button"
+                  onClick={() => setNewProjectOpen(true)}
+                  className="inline-flex items-center gap-1 text-[10px] text-teal-400 hover:text-teal-300 font-semibold whitespace-nowrap shrink-0"
+                >
+                  <FolderPlus className="w-3 h-3" />
+                  <span>+ Projet</span>
+                </button>
+              )}
             </div>
             <select
               aria-label="Sélectionner le projet actif"
@@ -1379,14 +1523,16 @@ export default function App() {
               <span className="text-[10px] text-slate-400 uppercase tracking-wider font-semibold">
                 Exercice annuel
               </span>
-              <button
-                type="button"
-                onClick={() => setNewYearOpen(true)}
-                className="inline-flex items-center gap-1 text-[10px] text-teal-400 hover:text-teal-300 font-semibold whitespace-nowrap shrink-0"
-              >
-                <CalendarPlus className="w-3 h-3" />
-                <span>+ Année</span>
-              </button>
+              {perms.canCreateProjectYear && (
+                <button
+                  type="button"
+                  onClick={() => setNewYearOpen(true)}
+                  className="inline-flex items-center gap-1 text-[10px] text-teal-400 hover:text-teal-300 font-semibold whitespace-nowrap shrink-0"
+                >
+                  <CalendarPlus className="w-3 h-3" />
+                  <span>+ Année</span>
+                </button>
+              )}
             </div>
             <select
               aria-label="Sélectionner l'exercice annuel"
@@ -1402,38 +1548,62 @@ export default function App() {
             </select>
           </div>
 
-          {/* Role Perspective Toggle */}
-          <div className="grid grid-cols-2 gap-0.5 bg-[#050B13] border border-slate-400/15 p-0.5 rounded-md">
-            <button
-              type="button"
-              onClick={() => {
-                setRoleMode('direction');
-                notify('Vue Direction activée (pilotage stratégique)');
-              }}
-              className={`px-2 py-1 rounded text-[11px] font-semibold whitespace-nowrap transition-colors ${
-                roleMode === 'direction' ? 'bg-teal-600 text-white' : 'text-slate-400 hover:text-white'
-              }`}
+          {/* 3-Role Perspective Switcher */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-[10px] text-slate-400 uppercase tracking-wider font-semibold">
+              <span>Profil d’accès</span>
+              <span
+                className={`normal-case tracking-normal font-mono-num ${
+                  roleMode === 'me'
+                    ? 'text-teal-400'
+                    : roleMode === 'direction'
+                    ? 'text-amber-400'
+                    : 'text-sky-400'
+                }`}
+              >
+                {perms.scopeBadge}
+              </span>
+            </div>
+            <div
+              role="radiogroup"
+              aria-label="Choisir la vue utilisateur"
+              className="grid grid-cols-3 gap-0.5 bg-[#050B13] border border-slate-400/15 p-0.5 rounded-md"
             >
-              Direction
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setRoleMode('me');
-                notify('Vue Chargé S&E activée (contrôle technique & preuves)');
-              }}
-              className={`px-2 py-1 rounded text-[11px] font-semibold whitespace-nowrap transition-colors ${
-                roleMode === 'me' ? 'bg-teal-600 text-white' : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              Chargé S&amp;E
-            </button>
+              {ROLE_ORDER.map((r) => {
+                const rp = ROLE_PERMISSIONS[r];
+                const isActive = roleMode === r;
+                const activeBg =
+                  r === 'me'
+                    ? 'bg-teal-600 text-white'
+                    : r === 'direction'
+                    ? 'bg-amber-600 text-white'
+                    : 'bg-sky-600 text-white';
+                return (
+                  <button
+                    key={r}
+                    type="button"
+                    role="radio"
+                    aria-checked={isActive}
+                    onClick={() => {
+                      setRoleMode(r);
+                      notify(`Vue ${rp.label} activée (${rp.scopeBadge.toLowerCase()}).`);
+                    }}
+                    className={`px-1 py-1 rounded text-[10.5px] font-semibold whitespace-nowrap transition-colors ${
+                      isActive ? activeBg : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {rp.shortLabel}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="text-[10px] text-slate-400 leading-snug">{perms.summary}</p>
           </div>
         </div>
 
         {/* Module Navigation */}
         <nav className="flex-1 overflow-y-auto py-2 px-2 space-y-0.5" aria-label="Modules MEAL">
-          {MODULE_META.map((mod) => {
+          {visibleModuleMeta.map((mod) => {
             const Icon = mod.icon;
             const active = currentModule === mod.id;
             return (
@@ -1473,113 +1643,119 @@ export default function App() {
         {/* Bottom Workspace & Cloud Sync Tools */}
         <div className="p-3 border-t border-slate-400/12 space-y-2 bg-[#060D17]">
           {/* Cloud Account & Sync Card */}
-          <div className="rounded-md border border-slate-400/15 bg-white/[0.02] p-2 space-y-1.5">
-            {cloudUser ? (
-              <>
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    {cloudUser.photoURL ? (
-                      <img
-                        src={cloudUser.photoURL}
-                        alt=""
-                        referrerPolicy="no-referrer"
-                        className="w-5 h-5 rounded-full border border-white/20 shrink-0"
-                      />
-                    ) : (
-                      <div className="w-5 h-5 rounded-full bg-teal-500/25 border border-teal-400/40 flex items-center justify-center text-[10px] font-bold text-teal-300 shrink-0">
-                        {(cloudUser.displayName || cloudUser.email || 'U').slice(0, 1).toUpperCase()}
-                      </div>
-                    )}
-                    <div className="min-w-0">
-                      <div className="text-[11px] font-semibold text-white truncate">
-                        {cloudUser.displayName || cloudUser.email}
-                      </div>
-                      <div className="flex items-center gap-1 text-[10px] text-slate-400">
-                        {syncStatus === 'syncing' ? (
-                          <>
-                            <Loader2 className="w-2.5 h-2.5 text-teal-400 animate-spin" />
-                            <span className="text-teal-400">Synchronisation...</span>
-                          </>
-                        ) : syncStatus === 'error' ? (
-                          <span className="text-rose-400">Erreur de synchro</span>
-                        ) : (
-                          <>
-                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
-                            <span className="truncate font-mono-num">
-                              Synchronisé{lastSyncedAt ? ` · ${lastSyncedAt}` : ''}
-                            </span>
-                          </>
-                        )}
+          {perms.canShowCloudSync && (
+            <div className="rounded-md border border-slate-400/15 bg-white/[0.02] p-2 space-y-1.5">
+              {cloudUser ? (
+                <>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      {cloudUser.photoURL ? (
+                        <img
+                          src={cloudUser.photoURL}
+                          alt=""
+                          referrerPolicy="no-referrer"
+                          className="w-5 h-5 rounded-full border border-white/20 shrink-0"
+                        />
+                      ) : (
+                        <div className="w-5 h-5 rounded-full bg-teal-500/25 border border-teal-400/40 flex items-center justify-center text-[10px] font-bold text-teal-300 shrink-0">
+                          {(cloudUser.displayName || cloudUser.email || 'U').slice(0, 1).toUpperCase()}
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-semibold text-white truncate">
+                          {cloudUser.displayName || cloudUser.email}
+                        </div>
+                        <div className="flex items-center gap-1 text-[10px] text-slate-400">
+                          {syncStatus === 'syncing' ? (
+                            <>
+                              <Loader2 className="w-2.5 h-2.5 text-teal-400 animate-spin" />
+                              <span className="text-teal-400">Synchronisation...</span>
+                            </>
+                          ) : syncStatus === 'error' ? (
+                            <span className="text-rose-400">Erreur de synchro</span>
+                          ) : (
+                            <>
+                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
+                              <span className="truncate font-mono-num">
+                                Synchronisé{lastSyncedAt ? ` · ${lastSyncedAt}` : ''}
+                              </span>
+                            </>
+                          )}
+                        </div>
                       </div>
                     </div>
                   </div>
-                </div>
-                <div className="grid grid-cols-2 gap-1">
+                  <div className="grid grid-cols-2 gap-1">
+                    <button
+                      type="button"
+                      onClick={handleManualCloudSync}
+                      disabled={syncStatus === 'syncing'}
+                      className="flex items-center justify-center gap-1 px-2 py-1 rounded bg-teal-500/15 hover:bg-teal-500/25 border border-teal-500/30 text-teal-300 text-[10.5px] font-medium transition-colors disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${syncStatus === 'syncing' ? 'animate-spin' : ''}`} />
+                      <span>Sync</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleCloudSignOut}
+                      className="flex items-center justify-center gap-1 px-2 py-1 rounded bg-white/[0.04] hover:bg-white/[0.1] border border-slate-400/15 text-slate-300 text-[10.5px] font-medium transition-colors"
+                    >
+                      <LogOut className="w-3 h-3" />
+                      <span>Quitter</span>
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[10px] text-slate-400">
+                    <span className="flex items-center gap-1.5 font-medium">
+                      <CloudOff className="w-3 h-3 text-slate-500" />
+                      <span>Mode local actif</span>
+                    </span>
+                    <span className="font-mono-num text-teal-400">{dataset.meta.version}</span>
+                  </div>
                   <button
                     type="button"
-                    onClick={handleManualCloudSync}
-                    disabled={syncStatus === 'syncing'}
-                    className="flex items-center justify-center gap-1 px-2 py-1 rounded bg-teal-500/15 hover:bg-teal-500/25 border border-teal-500/30 text-teal-300 text-[10.5px] font-medium transition-colors disabled:opacity-50"
+                    onClick={handleCloudSignIn}
+                    disabled={!authReady || syncStatus === 'syncing'}
+                    className="w-full flex items-center justify-center gap-1.5 px-2 py-1.5 rounded bg-white/[0.05] hover:bg-white/[0.1] border border-slate-400/15 text-slate-200 text-[11px] font-semibold transition-colors disabled:opacity-50"
                   >
-                    <RefreshCw className={`w-3 h-3 ${syncStatus === 'syncing' ? 'animate-spin' : ''}`} />
-                    <span>Sync</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleCloudSignOut}
-                    className="flex items-center justify-center gap-1 px-2 py-1 rounded bg-white/[0.04] hover:bg-white/[0.1] border border-slate-400/15 text-slate-300 text-[10.5px] font-medium transition-colors"
-                  >
-                    <LogOut className="w-3 h-3" />
-                    <span>Quitter</span>
+                    {syncStatus === 'syncing' ? (
+                      <Loader2 className="w-3 h-3 animate-spin text-teal-400" />
+                    ) : (
+                      <Cloud className="w-3 h-3 text-teal-400" />
+                    )}
+                    <span>Connexion Cloud Google</span>
                   </button>
                 </div>
-              </>
-            ) : (
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-[10px] text-slate-400">
-                  <span className="flex items-center gap-1.5 font-medium">
-                    <CloudOff className="w-3 h-3 text-slate-500" />
-                    <span>Mode local actif</span>
-                  </span>
-                  <span className="font-mono-num text-teal-400">{dataset.meta.version}</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleCloudSignIn}
-                  disabled={!authReady || syncStatus === 'syncing'}
-                  className="w-full flex items-center justify-center gap-1.5 px-2 py-1.5 rounded bg-white/[0.05] hover:bg-white/[0.1] border border-slate-400/15 text-slate-200 text-[11px] font-semibold transition-colors disabled:opacity-50"
-                >
-                  {syncStatus === 'syncing' ? (
-                    <Loader2 className="w-3 h-3 animate-spin text-teal-400" />
-                  ) : (
-                    <Cloud className="w-3 h-3 text-teal-400" />
-                  )}
-                  <span>Connexion Cloud Google</span>
-                </button>
-              </div>
-            )}
-          </div>
+              )}
+            </div>
+          )}
 
-          <button
-            type="button"
-            onClick={() => {
-              setPendingPayload(null);
-              setImportOpen(true);
-            }}
-            className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 rounded bg-teal-600 hover:bg-teal-500 border border-white/20 text-white text-[11.5px] font-semibold transition-colors"
-          >
-            <Upload className="w-3.5 h-3.5" />
-            <span>Importer un classeur (.xlsx)</span>
-          </button>
-          <div className="grid grid-cols-2 gap-1.5">
+          {perms.canImport && (
             <button
               type="button"
-              onClick={() => setHistoryOpen(true)}
-              className="flex items-center justify-center gap-1.5 px-2 py-1 rounded bg-white/[0.04] hover:bg-white/[0.09] border border-slate-400/15 text-slate-300 text-[11px] font-medium transition-colors"
+              onClick={() => {
+                setPendingPayload(null);
+                setImportOpen(true);
+              }}
+              className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 rounded bg-teal-600 hover:bg-teal-500 border border-white/20 text-white text-[11.5px] font-semibold transition-colors"
             >
-              <History className="w-3 h-3" />
-              <span>Historique</span>
+              <Upload className="w-3.5 h-3.5" />
+              <span>Importer un classeur (.xlsx)</span>
             </button>
+          )}
+          <div className={`grid gap-1.5 ${perms.canViewHistory ? 'grid-cols-2' : 'grid-cols-1'}`}>
+            {perms.canViewHistory && (
+              <button
+                type="button"
+                onClick={() => setHistoryOpen(true)}
+                className="flex items-center justify-center gap-1.5 px-2 py-1 rounded bg-white/[0.04] hover:bg-white/[0.09] border border-slate-400/15 text-slate-300 text-[11px] font-medium transition-colors"
+              >
+                <History className="w-3 h-3" />
+                <span>Historique</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setHelpOpen(true)}
@@ -1621,47 +1797,51 @@ export default function App() {
 
             {/* Primary Actions (Streamlined) */}
             <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={cloudUser ? handleManualCloudSync : handleCloudSignIn}
-                disabled={!authReady || syncStatus === 'syncing'}
-                title={
-                  cloudUser
-                    ? `Connecté (${cloudUser.email || cloudUser.displayName}) — cliquer pour synchroniser`
-                    : 'Connecter votre compte Google pour synchroniser entre appareils'
-                }
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border text-[11px] font-semibold whitespace-nowrap shrink-0 transition-colors ${
-                  cloudUser
-                    ? syncStatus === 'error'
-                      ? 'border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300'
-                      : 'border-emerald-300/80 dark:border-emerald-700/50 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100/70 dark:hover:bg-emerald-900/40'
-                    : 'border-slate-300 dark:border-slate-400/15 bg-white dark:bg-white/[0.04] hover:bg-slate-50 dark:hover:bg-white/[0.08] text-slate-700 dark:text-slate-300'
-                }`}
-              >
-                {syncStatus === 'syncing' ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-teal-600 dark:text-teal-400" />
-                ) : cloudUser ? (
-                  <Cloud className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                ) : (
-                  <CloudOff className="w-3.5 h-3.5 text-slate-400" />
-                )}
-                <span className="hidden md:inline">
-                  {syncStatus === 'syncing'
-                    ? 'Synchro...'
-                    : cloudUser
-                    ? 'Cloud actif'
-                    : 'Sync Cloud'}
-                </span>
-              </button>
+              {perms.canShowCloudSync && (
+                <button
+                  type="button"
+                  onClick={cloudUser ? handleManualCloudSync : handleCloudSignIn}
+                  disabled={!authReady || syncStatus === 'syncing'}
+                  title={
+                    cloudUser
+                      ? `Connecté (${cloudUser.email || cloudUser.displayName}) — cliquer pour synchroniser`
+                      : 'Connecter votre compte Google pour synchroniser entre appareils'
+                  }
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border text-[11px] font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                    cloudUser
+                      ? syncStatus === 'error'
+                        ? 'border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300'
+                        : 'border-emerald-300/80 dark:border-emerald-700/50 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100/70 dark:hover:bg-emerald-900/40'
+                      : 'border-slate-300 dark:border-slate-400/15 bg-white dark:bg-white/[0.04] hover:bg-slate-50 dark:hover:bg-white/[0.08] text-slate-700 dark:text-slate-300'
+                  }`}
+                >
+                  {syncStatus === 'syncing' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-teal-600 dark:text-teal-400" />
+                  ) : cloudUser ? (
+                    <Cloud className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  ) : (
+                    <CloudOff className="w-3.5 h-3.5 text-slate-400" />
+                  )}
+                  <span className="hidden md:inline">
+                    {syncStatus === 'syncing'
+                      ? 'Synchro...'
+                      : cloudUser
+                      ? 'Cloud actif'
+                      : 'Sync Cloud'}
+                  </span>
+                </button>
+              )}
 
-              <button
-                type="button"
-                onClick={() => setNewActivityOpen(true)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-400/15 bg-white dark:bg-white/[0.04] hover:bg-slate-50 dark:hover:bg-white/[0.08] text-slate-700 dark:text-slate-300 text-[11px] font-semibold whitespace-nowrap shrink-0 transition-colors"
-              >
-                <PlusCircle className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
-                <span className="hidden sm:inline">Nouvelle activité</span>
-              </button>
+              {perms.activityAccess === 'full' && (
+                <button
+                  type="button"
+                  onClick={() => setNewActivityOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-400/15 bg-white dark:bg-white/[0.04] hover:bg-slate-50 dark:hover:bg-white/[0.08] text-slate-700 dark:text-slate-300 text-[11px] font-semibold whitespace-nowrap shrink-0 transition-colors"
+                >
+                  <PlusCircle className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                  <span className="hidden sm:inline">Nouvelle activité</span>
+                </button>
+              )}
 
               {/* Consolidated Exports & Templates Dropdown */}
               <div className="relative">
@@ -1671,7 +1851,9 @@ export default function App() {
                   className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-400/15 bg-white dark:bg-white/[0.04] hover:bg-slate-50 dark:hover:bg-white/[0.08] text-slate-700 dark:text-slate-300 text-[11px] font-semibold whitespace-nowrap shrink-0 transition-colors"
                 >
                   <Download className="w-3.5 h-3.5 text-[#134074] dark:text-teal-400" />
-                  <span className="hidden sm:inline">Exports &amp; Modèles</span>
+                  <span className="hidden sm:inline">
+                    {perms.canExportRaw ? 'Exports & Modèles' : 'Imprimer / PDF'}
+                  </span>
                   <ChevronDown className="w-3 h-3 opacity-60" />
                 </button>
 
@@ -1683,30 +1865,34 @@ export default function App() {
                       aria-hidden="true"
                     />
                     <div className="absolute right-0 mt-1.5 w-60 z-30 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0E1726] shadow-lg py-1.5 text-xs">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          exportToExcel(metrics, dataset, activeProject.name, referenceDate);
-                          setExportMenuOpen(false);
-                          notify('Export Excel multi-feuilles généré.');
-                        }}
-                        className="w-full px-3.5 py-2 text-left flex items-center gap-2.5 hover:bg-slate-50 dark:hover:bg-white/[0.05] text-slate-700 dark:text-slate-200 font-medium"
-                      >
-                        <FileSpreadsheet className="w-4 h-4 text-teal-500" />
-                        <span>Exporter Excel (.xlsx)</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          exportToCsv(metrics);
-                          setExportMenuOpen(false);
-                          notify('Export CSV généré.');
-                        }}
-                        className="w-full px-3.5 py-2 text-left flex items-center gap-2.5 hover:bg-slate-50 dark:hover:bg-white/[0.05] text-slate-700 dark:text-slate-200 font-medium"
-                      >
-                        <Download className="w-4 h-4 text-slate-500" />
-                        <span>Exporter Activités (.csv)</span>
-                      </button>
+                      {perms.canExportRaw && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              exportToExcel(metrics, dataset, activeProject.name, referenceDate);
+                              setExportMenuOpen(false);
+                              notify('Export Excel multi-feuilles généré.');
+                            }}
+                            className="w-full px-3.5 py-2 text-left flex items-center gap-2.5 hover:bg-slate-50 dark:hover:bg-white/[0.05] text-slate-700 dark:text-slate-200 font-medium"
+                          >
+                            <FileSpreadsheet className="w-4 h-4 text-teal-500" />
+                            <span>Exporter Excel (.xlsx)</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              exportToCsv(metrics);
+                              setExportMenuOpen(false);
+                              notify('Export CSV généré.');
+                            }}
+                            className="w-full px-3.5 py-2 text-left flex items-center gap-2.5 hover:bg-slate-50 dark:hover:bg-white/[0.05] text-slate-700 dark:text-slate-200 font-medium"
+                          >
+                            <Download className="w-4 h-4 text-slate-500" />
+                            <span>Exporter Activités (.csv)</span>
+                          </button>
+                        </>
+                      )}
                       <button
                         type="button"
                         onClick={() => {
@@ -1718,31 +1904,35 @@ export default function App() {
                         <Printer className="w-4 h-4 text-slate-500" />
                         <span>Imprimer / Export PDF</span>
                       </button>
-                      <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          downloadExcelTemplate(activeProject.code, activeYearData.year);
-                          setExportMenuOpen(false);
-                          notify('Modèle Excel multi-feuilles téléchargé.');
-                        }}
-                        className="w-full px-3.5 py-2 text-left flex items-center gap-2.5 hover:bg-slate-50 dark:hover:bg-white/[0.05] text-teal-700 dark:text-teal-400 font-medium"
-                      >
-                        <FileDown className="w-4 h-4" />
-                        <span>Modèle Excel vierge (.xlsx)</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          downloadCsvTemplate();
-                          setExportMenuOpen(false);
-                          notify('Modèle CSV téléchargé.');
-                        }}
-                        className="w-full px-3.5 py-2 text-left flex items-center gap-2.5 hover:bg-slate-50 dark:hover:bg-white/[0.05] text-slate-600 dark:text-slate-400"
-                      >
-                        <FileDown className="w-4 h-4" />
-                        <span>Modèle CSV simple (.csv)</span>
-                      </button>
+                      {perms.canExportRaw && (
+                        <>
+                          <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              downloadExcelTemplate(activeProject.code, activeYearData.year);
+                              setExportMenuOpen(false);
+                              notify('Modèle Excel multi-feuilles téléchargé.');
+                            }}
+                            className="w-full px-3.5 py-2 text-left flex items-center gap-2.5 hover:bg-slate-50 dark:hover:bg-white/[0.05] text-teal-700 dark:text-teal-400 font-medium"
+                          >
+                            <FileDown className="w-4 h-4" />
+                            <span>Modèle Excel vierge (.xlsx)</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              downloadCsvTemplate();
+                              setExportMenuOpen(false);
+                              notify('Modèle CSV téléchargé.');
+                            }}
+                            className="w-full px-3.5 py-2 text-left flex items-center gap-2.5 hover:bg-slate-50 dark:hover:bg-white/[0.05] text-slate-600 dark:text-slate-400"
+                          >
+                            <FileDown className="w-4 h-4" />
+                            <span>Modèle CSV simple (.csv)</span>
+                          </button>
+                        </>
+                      )}
                     </div>
                   </>
                 )}
@@ -1846,49 +2036,54 @@ export default function App() {
               )}
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
-              <label
-                htmlFor="quickDropInput"
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-dashed border-teal-500/50 text-teal-700 dark:text-teal-400 hover:bg-teal-50/70 dark:hover:bg-teal-950/30 text-[11px] font-mono-num font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors"
-                title="Vous pouvez aussi glisser-déposer un classeur .xlsx ou .csv n’importe où sur l’écran"
-              >
-                <FileUp className="w-3.5 h-3.5" />
-                <span>Actualiser (.xlsx / .csv)</span>
-              </label>
-              <input
-                id="quickDropInput"
-                type="file"
-                accept=".xlsx,.xls,.csv"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  e.target.value = '';
-                  if (f) void handleQuickFile(f);
-                }}
-                className="hidden"
-              />
-            </div>
+            {perms.canImport && (
+              <div className="flex items-center gap-2 shrink-0">
+                <label
+                  htmlFor="quickDropInput"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-dashed border-teal-500/50 text-teal-700 dark:text-teal-400 hover:bg-teal-50/70 dark:hover:bg-teal-950/30 text-[11px] font-mono-num font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+                  title="Vous pouvez aussi glisser-déposer un classeur .xlsx ou .csv n’importe où sur l’écran"
+                >
+                  <FileUp className="w-3.5 h-3.5" />
+                  <span>Actualiser (.xlsx / .csv)</span>
+                </label>
+                <input
+                  id="quickDropInput"
+                  type="file"
+                  accept=".xlsx,.xls,.csv"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = '';
+                    if (f) void handleQuickFile(f);
+                  }}
+                  className="hidden"
+                />
+              </div>
+            )}
           </div>
         </header>
 
         <main
           onDragOver={(e) => {
+            if (!perms.canImport) return;
             e.preventDefault();
             setDragOver(true);
           }}
           onDragLeave={(e) => {
+            if (!perms.canImport) return;
             if (!e.currentTarget.contains(e.relatedTarget as Node)) {
               setDragOver(false);
             }
           }}
           onDrop={(e) => {
+            if (!perms.canImport) return;
             e.preventDefault();
             setDragOver(false);
             const file = e.dataTransfer.files?.[0];
-            if (file) handleQuickFile(file);
+            if (file) void handleQuickFile(file);
           }}
           className="relative flex-1 p-4 lg:p-5 space-y-4 max-w-[1600px] w-full mx-auto"
         >
-          {dragOver && (
+          {perms.canImport && dragOver && (
             <div className="no-print fixed inset-0 z-50 bg-[#091E3A]/80 backdrop-blur-xs flex items-center justify-center p-6 pointer-events-none">
               <div className="rounded-2xl border-2 border-dashed border-teal-300 bg-[#091E3A]/95 px-10 py-8 text-center text-white shadow-2xl space-y-2">
                 <FileUp className="w-10 h-10 text-teal-300 mx-auto" />
@@ -1900,8 +2095,26 @@ export default function App() {
             </div>
           )}
 
-          {/* Contradiction Alert Banner (hidden when 0 contradictions) */}
-          {contradictions.length > 0 && (
+          {/* Active Role Scope Banner (Direction / Visiteur) */}
+          {perms.bannerText && (
+            <div
+              className={`no-print rounded-lg border px-4 py-2.5 flex items-start gap-2.5 text-xs leading-relaxed ${
+                roleMode === 'direction'
+                  ? 'border-amber-300/80 dark:border-amber-700/50 bg-amber-50/80 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200'
+                  : 'border-sky-300/80 dark:border-sky-700/50 bg-sky-50/80 dark:bg-sky-950/30 text-sky-900 dark:text-sky-200'
+              }`}
+            >
+              {roleMode === 'direction' ? (
+                <ShieldCheck className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+              ) : (
+                <Eye className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
+              )}
+              <span>{perms.bannerText}</span>
+            </div>
+          )}
+
+          {/* Contradiction Alert Banner (hidden for Visiteur or when 0 contradictions) */}
+          {perms.canViewContradictions && contradictions.length > 0 && (
             <div className="rounded-xl border border-amber-300 dark:border-amber-700/60 bg-amber-50 dark:bg-amber-950/40 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-start gap-3">
                 <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
@@ -1926,23 +2139,27 @@ export default function App() {
               forumSigned={forumSigned}
               projectName={activeProject.name}
               activeYear={activeYearData.year}
+              canCreateActivity={perms.activityAccess === 'full'}
+              canImport={perms.canImport}
               onOpenNewActivity={() => setNewActivityOpen(true)}
               onOpenImport={() => {
                 setPendingPayload(null);
                 setImportOpen(true);
               }}
               onSelectActivity={(id) => {
+                if (!perms.visibleModules.includes('m2')) return;
                 setSelectedActivityId(id);
                 setCurrentModule('m2');
               }}
             />
           )}
-          {currentModule === 'm2' && (
+          {currentModule === 'm2' && perms.visibleModules.includes('m2') && (
             <Module2Performance
               metrics={metrics}
               selectedActivityId={selectedActivityId}
               onSelectActivityId={setSelectedActivityId}
               schoolSessions={dataset.schoolSessions}
+              accessLevel={perms.activityAccess}
               onUpdateActivity={handleUpdateActivity}
               onDeleteActivity={handleDeleteActivity}
               onOpenNewActivity={() => setNewActivityOpen(true)}
@@ -1952,6 +2169,7 @@ export default function App() {
             <Module3Indicators
               metrics={metrics}
               activities={dataset.activities}
+              canEdit={perms.canEditIndicators}
               onAddIndicator={handleAddIndicator}
               onUpdateIndicator={handleUpdateIndicator}
               onDeleteIndicator={handleDeleteIndicator}
@@ -1965,41 +2183,51 @@ export default function App() {
               darkMode={darkMode}
               projectName={activeProject.name}
               activeYear={activeYearData.year}
+              canEdit={perms.canEditGeography}
+              canExport={perms.canExportRaw}
               onSelectCommuneFilter={(region, dept, zone) => setFilters((f) => ({ ...f, region, dept, zone }))}
               onAssignCommune={handleAssignCommune}
               onAddCommune={handleAddCommune}
               onDeleteCommune={handleDeleteCommune}
             />
           )}
-          {currentModule === 'm5' && (
+          {currentModule === 'm5' && perms.visibleModules.includes('m5') && (
             <Module5Operational
               metrics={metrics}
               activities={dataset.activities}
               referenceDate={referenceDate}
               activeYear={activeYearData.year}
+              canEdit={perms.canEditMilestones}
               onAddMilestone={handleAddMilestone}
               onUpdateMilestone={handleUpdateMilestone}
               onDeleteMilestone={handleDeleteMilestone}
             />
           )}
-          {currentModule === 'm6' && (
+          {currentModule === 'm6' && perms.visibleModules.includes('m6') && (
             <Module6Budget
               metrics={metrics}
               dataset={dataset}
               darkMode={darkMode}
               projectName={activeProject.name}
               activeYear={activeYearData.year}
+              canEdit={perms.canEditBudget}
+              canExport={perms.canExportRaw}
               onUpdateJournalEntry={handleUpdateJournalEntry}
               onAddJournalEntry={handleAddJournalEntry}
               onDeleteJournalEntry={handleDeleteJournalEntry}
             />
           )}
-          {currentModule === 'm7' && (
+          {currentModule === 'm7' && perms.visibleModules.includes('m7') && (
             <Module7Quality
               metrics={metrics}
               dataset={dataset}
               policyMode={policyMode}
-              onChangePolicyMode={setPolicyMode}
+              canManage={perms.canManageChecklist}
+              canSign={perms.canSignChecklist}
+              onChangePolicyMode={(mode) => {
+                if (!perms.canManageChecklist) return;
+                setPolicyMode(mode);
+              }}
               onToggleChecklistSigned={handleToggleChecklistSigned}
               onAddChecklistItem={handleAddChecklistItem}
               onDeleteChecklistItem={handleDeleteChecklistItem}
@@ -2015,6 +2243,8 @@ export default function App() {
               projectCode={activeProject.code}
               activeYear={activeYearData.year}
               isAuthenticated={Boolean(cloudUser)}
+              canUseAi={perms.canUseAi}
+              allowedAiFocus={perms.allowedAiFocus}
               onRequestSignIn={handleCloudSignIn}
               onOpenReportModal={() => setReportOpen(true)}
             />
@@ -2048,8 +2278,13 @@ export default function App() {
       <HistoryModal
         open={historyOpen}
         history={history}
+        readOnly={!perms.canRestoreHistory}
         onClose={() => setHistoryOpen(false)}
         onRestore={(idx) => {
+          if (!perms.canRestoreHistory) {
+            notify('Restauration de version réservée au Chargé S&E.');
+            return;
+          }
           const item = history[idx];
           if (!item) return;
           const snap = JSON.parse(JSON.stringify(item.snapshot)) as MealDataset;
@@ -2058,6 +2293,10 @@ export default function App() {
           notify(`Version ${item.versionId} restaurée.`);
         }}
         onResetInitial={() => {
+          if (!perms.canRestoreHistory) {
+            notify('Réinitialisation réservée au Chargé S&E.');
+            return;
+          }
           const fresh =
             activeProject.id === 'proj-ve-asafe' && activeYearData.year === 2026
               ? (JSON.parse(JSON.stringify(INITIAL_WORKBOOK_DATA)) as MealDataset)

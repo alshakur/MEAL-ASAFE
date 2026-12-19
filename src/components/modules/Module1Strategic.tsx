@@ -13,6 +13,8 @@ interface Module1StrategicProps {
   activeYear: number;
   onOpenNewActivity: () => void;
   onOpenImport: () => void;
+  canCreateActivity?: boolean;
+  canImport?: boolean;
 }
 
 const MONTHS_FULL = ['Jan', 'Fév', 'Mar', 'Avr', 'Mai', 'Juin', 'Juil', 'Août', 'Sept', 'Oct', 'Nov', 'Déc'];
@@ -27,6 +29,8 @@ export const Module1Strategic: React.FC<Module1StrategicProps> = ({
   activeYear,
   onOpenNewActivity,
   onOpenImport,
+  canCreateActivity = true,
+  canImport = true,
 }) => {
   const stagesConfig = useMemo<ChartConfiguration<'bar'>>(() => {
     const stageKeys = [
@@ -258,22 +262,32 @@ export const Module1Strategic: React.FC<Module1StrategicProps> = ({
             Cet espace ne contient encore aucune activité. Importez un classeur Excel/CSV multi-feuilles ou saisissez une première activité pour initialiser les indicateurs et graphiques.
           </p>
         </div>
-        <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
-          <button
-            type="button"
-            onClick={onOpenImport}
-            className="px-4 py-2 rounded-lg bg-[#0B2545] hover:bg-[#134074] text-white text-xs font-semibold transition-colors"
-          >
-            Importer un fichier (.xlsx / .csv)
-          </button>
-          <button
-            type="button"
-            onClick={onOpenNewActivity}
-            className="px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold transition-colors"
-          >
-            Ajouter une activité
-          </button>
-        </div>
+        {(canImport || canCreateActivity) ? (
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+            {canImport && (
+              <button
+                type="button"
+                onClick={onOpenImport}
+                className="px-4 py-2 rounded-lg bg-[#0B2545] hover:bg-[#134074] text-white text-xs font-semibold transition-colors"
+              >
+                Importer un fichier (.xlsx / .csv)
+              </button>
+            )}
+            {canCreateActivity && (
+              <button
+                type="button"
+                onClick={onOpenNewActivity}
+                className="px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold transition-colors"
+              >
+                Ajouter une activité
+              </button>
+            )}
+          </div>
+        ) : (
+          <p className="text-[11px] text-slate-400 pt-1">
+            Contactez le Chargé S&amp;E pour importer ou saisir les données de cet exercice.
+          </p>
+        )}
       </div>
     );
   }

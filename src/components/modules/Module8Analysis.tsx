@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertOctagon,
   Award,
@@ -10,9 +10,8 @@ import {
   ThumbsUp,
 } from 'lucide-react';
 import { getFreshFirebaseIdToken } from '../../firebase';
+import { AnalysisFocus } from '../../types/meal';
 import { ComputedMealMetrics, formatMoney } from '../../utils/auditEngine';
-
-type AnalysisFocus = 'executive' | 'risks' | 'audit';
 
 interface GeminiMealAnalysis {
   headline: string;
@@ -37,6 +36,8 @@ interface Module8AnalysisProps {
   isAuthenticated?: boolean;
   onRequestSignIn?: () => void;
   onOpenReportModal: () => void;
+  canUseAi?: boolean;
+  allowedAiFocus?: AnalysisFocus[];
 }
 
 const FOCUS_OPTIONS: Array<{ id: AnalysisFocus; label: string }> = [
@@ -54,12 +55,21 @@ export const Module8Analysis: React.FC<Module8AnalysisProps> = ({
   isAuthenticated = false,
   onRequestSignIn,
   onOpenReportModal,
+  canUseAi = true,
+  allowedAiFocus = ['executive', 'risks', 'audit'],
 }) => {
-  const [focus, setFocus] = useState<AnalysisFocus>('executive');
+  const availableFocusOptions = FOCUS_OPTIONS.filter((opt) => allowedAiFocus.includes(opt.id));
+  const [focus, setFocus] = useState<AnalysisFocus>(availableFocusOptions[0]?.id || 'executive');
   const [loadingAi, setLoadingAi] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const [aiResult, setAiResult] = useState<GeminiResponsePayload | null>(null);
   const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (availableFocusOptions.length > 0 && !availableFocusOptions.some((o) => o.id === focus)) {
+      setFocus(availableFocusOptions[0].id);
+    }
+  }, [availableFocusOptions, focus]);
 
   const isBaselineVe2026 = projectId === 'proj-ve-asafe' && activeYear === 2026 && m.totalActs >= 5;
 
@@ -158,7 +168,9 @@ export const Module8Analysis: React.FC<Module8AnalysisProps> = ({
     }
   };
 
-  const renderAiSynthesisCard = () => (
+  const renderAiSynthesisCard = () => {
+    if (!canUseAi || availableFocusOptions.length === 0) return null;
+    return (
     <section className="meal-card p-5">
       <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-200/80 dark:border-slate-400/12">
         <div>
@@ -176,7 +188,7 @@ export const Module8Analysis: React.FC<Module8AnalysisProps> = ({
             aria-label="Angle d'analyse IA"
             className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#050B13] border border-slate-200 dark:border-slate-400/15"
           >
-            {FOCUS_OPTIONS.map((opt) => (
+            {availableFocusOptions.map((opt) => (
               <button
                 key={opt.id}
                 type="button"
@@ -320,7 +332,8 @@ export const Module8Analysis: React.FC<Module8AnalysisProps> = ({
         </div>
       )}
     </section>
-  );
+    );
+  };
 
   if (!isBaselineVe2026) {
     return (

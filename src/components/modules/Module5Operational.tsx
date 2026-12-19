@@ -12,6 +12,7 @@ interface Module5OperationalProps {
   onAddMilestone: (ms: Milestone) => void;
   onUpdateMilestone: (ms: Milestone) => void;
   onDeleteMilestone: (milestoneId: string) => void;
+  canEdit?: boolean;
 }
 
 export const Module5Operational: React.FC<Module5OperationalProps> = ({
@@ -22,6 +23,7 @@ export const Module5Operational: React.FC<Module5OperationalProps> = ({
   onAddMilestone,
   onUpdateMilestone,
   onDeleteMilestone,
+  canEdit = true,
 }) => {
   const [monthFilter, setMonthFilter] = useState<string>('ALL');
   const [showAddForm, setShowAddForm] = useState(false);
@@ -138,21 +140,23 @@ export const Module5Operational: React.FC<Module5OperationalProps> = ({
                 </option>
               ))}
             </select>
-            <button
-              type="button"
-              onClick={() => {
-                setNewActivityCode(activities[0]?.code || 'A1');
-                setShowAddForm((v) => !v);
-              }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold whitespace-nowrap shrink-0"
-            >
-              <PlusCircle className="w-3.5 h-3.5" />
-              <span>Ajouter un jalon</span>
-            </button>
+            {canEdit && (
+              <button
+                type="button"
+                onClick={() => {
+                  setNewActivityCode(activities[0]?.code || 'A1');
+                  setShowAddForm((v) => !v);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold whitespace-nowrap shrink-0"
+              >
+                <PlusCircle className="w-3.5 h-3.5" />
+                <span>Ajouter un jalon</span>
+              </button>
+            )}
           </div>
         </div>
 
-        {showAddForm && (
+        {canEdit && showAddForm && (
           <form
             onSubmit={handleCreate}
             className="mb-4 p-4 rounded-xl border border-teal-200/80 dark:border-teal-800/60 bg-slate-50/80 dark:bg-slate-800/40 space-y-3 text-xs"
@@ -255,13 +259,13 @@ export const Module5Operational: React.FC<Module5OperationalProps> = ({
               <th className="py-2.5 px-2.5 font-semibold">Livrable / Jalon</th>
               <th className="py-2.5 px-2.5 font-semibold">Responsable</th>
               <th className="py-2.5 px-2.5 font-semibold text-right">Statut</th>
-              <th className="py-2.5 px-2.5 font-semibold text-right">Actions</th>
+              {canEdit && <th className="py-2.5 px-2.5 font-semibold text-right">Actions</th>}
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
             {msRows.length > 0 ? (
               msRows.map((ms) => {
-                const isEditing = editingId === ms.id && draft;
+                const isEditing = canEdit && editingId === ms.id && draft;
                 const past = ms.isoDate && ms.isoDate < referenceDate;
                 return (
                   <tr key={ms.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
@@ -333,64 +337,68 @@ export const Module5Operational: React.FC<Module5OperationalProps> = ({
                     <td className={`py-2 px-2 text-right font-semibold whitespace-nowrap ${past ? 'text-slate-500' : 'text-teal-600 dark:text-teal-400'}`}>
                       {past ? 'Échéance passée' : 'À venir'}
                     </td>
-                    <td className="py-2 px-2 text-right whitespace-nowrap">
-                      {isEditing ? (
-                        <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onUpdateMilestone(draft);
-                              setEditingId(null);
-                              setDraft(null);
-                            }}
-                            className="p-1 rounded bg-teal-600 text-white"
-                            title="Enregistrer"
-                          >
-                            <Check className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingId(null);
-                              setDraft(null);
-                            }}
-                            className="p-1 rounded bg-slate-200 dark:bg-slate-700"
-                            title="Annuler"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingId(ms.id);
-                              setDraft({ ...ms });
-                            }}
-                            className="p-1 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
-                            title="Éditer le jalon"
-                          >
-                            <Edit3 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onDeleteMilestone(ms.id)}
-                            className="p-1 rounded border border-rose-200 dark:border-rose-800 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30"
-                            title="Supprimer le jalon"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      )}
-                    </td>
+                    {canEdit && (
+                      <td className="py-2 px-2 text-right whitespace-nowrap">
+                        {isEditing ? (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onUpdateMilestone(draft);
+                                setEditingId(null);
+                                setDraft(null);
+                              }}
+                              className="p-1 rounded bg-teal-600 text-white"
+                              title="Enregistrer"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingId(null);
+                                setDraft(null);
+                              }}
+                              className="p-1 rounded bg-slate-200 dark:bg-slate-700"
+                              title="Annuler"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingId(ms.id);
+                                setDraft({ ...ms });
+                              }}
+                              className="p-1 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
+                              title="Éditer le jalon"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onDeleteMilestone(ms.id)}
+                              className="p-1 rounded border border-rose-200 dark:border-rose-800 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+                              title="Supprimer le jalon"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )}
+                      </td>
+                    )}
                   </tr>
                 );
               })
             ) : (
               <tr>
-                <td colSpan={7} className="py-6 px-3 text-center text-slate-500 dark:text-slate-400">
-                  Aucun jalon enregistré pour cet exercice ({activeYear}). Cliquez sur « Ajouter un jalon » pour commencer.
+                <td colSpan={canEdit ? 7 : 6} className="py-6 px-3 text-center text-slate-500 dark:text-slate-400">
+                  {canEdit
+                    ? `Aucun jalon enregistré pour cet exercice (${activeYear}). Cliquez sur « Ajouter un jalon » pour commencer.`
+                    : `Aucun jalon enregistré pour cet exercice (${activeYear}).`}
                 </td>
               </tr>
             )}

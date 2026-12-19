@@ -201,7 +201,8 @@ export interface HistoryVersion {
 }
 
 export type ModuleId = 'm1' | 'm2' | 'm3' | 'm4' | 'm5' | 'm6' | 'm7' | 'm8';
-export type RoleMode = 'direction' | 'me';
+export type RoleMode = 'me' | 'direction' | 'visitor';
+export type AnalysisFocus = 'executive' | 'risks' | 'audit';
 
 export interface GlobalFilters {
   region: string;

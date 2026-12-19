@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Edit3, PlusCircle, Trash2 } from 'lucide-react';
 import { ComputedMealMetrics, computeStageAvg, formatDateFr, formatMoney } from '../../utils/auditEngine';
 import { Activity, SchoolSession } from '../../types/meal';
+import { ActivityAccessLevel } from '../../utils/permissions';
 import { EditActivityModal } from '../Modals';
 
 interface Module2PerformanceProps {
@@ -9,6 +10,7 @@ interface Module2PerformanceProps {
   selectedActivityId: string;
   onSelectActivityId: (id: string) => void;
   schoolSessions: SchoolSession[];
+  accessLevel?: ActivityAccessLevel;
   onUpdateActivity: (updated: Activity) => void;
   onDeleteActivity: (activityId: string) => void;
   onOpenNewActivity: () => void;
@@ -19,12 +21,20 @@ export const Module2Performance: React.FC<Module2PerformanceProps> = ({
   selectedActivityId,
   onSelectActivityId,
   schoolSessions,
+  accessLevel = 'full',
   onUpdateActivity,
   onDeleteActivity,
   onOpenNewActivity,
 }) => {
   const [editModalOpen, setEditModalOpen] = useState(false);
+  const [validateModalOpen, setValidateModalOpen] = useState(false);
+  const [draftStatusAsafe, setDraftStatusAsafe] = useState('');
+  const [draftRisques, setDraftRisques] = useState('');
+  const [draftAction, setDraftAction] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  const canFullEdit = accessLevel === 'full';
+  const canValidate = accessLevel === 'restricted';
 
   const acts = m.acts;
   if (acts.length === 0) {
@@ -32,16 +42,20 @@ export const Module2Performance: React.FC<Module2PerformanceProps> = ({
       <div className="p-10 meal-card text-center space-y-3">
         <div className="text-sm font-bold text-[#0B2545] dark:text-white">Aucune activité disponible pour ce filtre</div>
         <p className="text-xs text-slate-500 dark:text-slate-400">
-          Réinitialisez les filtres ou créez une première activité pour piloter ses jalons et réalisations.
+          {canFullEdit
+            ? 'Réinitialisez les filtres ou créez une première activité pour piloter ses jalons et réalisations.'
+            : 'Réinitialisez les filtres pour consulter les activités enregistrées.'}
         </p>
-        <button
-          type="button"
-          onClick={onOpenNewActivity}
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold transition-colors"
-        >
-          <PlusCircle className="w-3.5 h-3.5" />
-          <span>Ajouter une activité</span>
-        </button>
+        {canFullEdit && (
+          <button
+            type="button"
+            onClick={onOpenNewActivity}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold transition-colors"
+          >
+            <PlusCircle className="w-3.5 h-3.5" />
+            <span>Ajouter une activité</span>
+          </button>
+        )}
       </div>
     );
   }
@@ -95,14 +109,16 @@ export const Module2Performance: React.FC<Module2PerformanceProps> = ({
         </div>
         <div className="flex items-center gap-3">
           <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">{acts.length} activité(s) affichée(s)</div>
-          <button
-            type="button"
-            onClick={onOpenNewActivity}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-teal-300 dark:border-teal-700 text-teal-700 dark:text-teal-300 hover:bg-teal-50 dark:hover:bg-teal-950/30 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
-          >
-            <PlusCircle className="w-3.5 h-3.5" />
-            <span>Ajouter</span>
-          </button>
+          {canFullEdit && (
+            <button
+              type="button"
+              onClick={onOpenNewActivity}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-teal-300 dark:border-teal-700 text-teal-700 dark:text-teal-300 hover:bg-teal-50 dark:hover:bg-teal-950/30 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
+            >
+              <PlusCircle className="w-3.5 h-3.5" />
+              <span>Ajouter</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -122,46 +138,67 @@ export const Module2Performance: React.FC<Module2PerformanceProps> = ({
             </p>
           </div>
           <div className="flex flex-col items-end gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setEditModalOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0B2545] hover:bg-[#134074] text-white text-xs font-semibold whitespace-nowrap shrink-0"
-              >
-                <Edit3 className="w-3.5 h-3.5" />
-                <span>Modifier la fiche</span>
-              </button>
-              {confirmDeleteId === a.id ? (
-                <div className="inline-flex items-center gap-1">
+            {(canFullEdit || canValidate) && (
+              <div className="flex flex-wrap items-center gap-2">
+                {canFullEdit && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setEditModalOpen(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0B2545] hover:bg-[#134074] text-white text-xs font-semibold whitespace-nowrap shrink-0"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                      <span>Modifier la fiche</span>
+                    </button>
+                    {confirmDeleteId === a.id ? (
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onDeleteActivity(a.id);
+                            setConfirmDeleteId(null);
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold whitespace-nowrap shrink-0"
+                        >
+                          Confirmer suppression
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs"
+                        >
+                          Annuler
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(a.id)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/30 text-xs font-semibold whitespace-nowrap shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Supprimer</span>
+                      </button>
+                    )}
+                  </>
+                )}
+                {canValidate && (
                   <button
                     type="button"
                     onClick={() => {
-                      onDeleteActivity(a.id);
-                      setConfirmDeleteId(null);
+                      setDraftStatusAsafe(a.statusAsafe);
+                      setDraftRisques(a.risques || '');
+                      setDraftAction(a.prochaineAction || '');
+                      setValidateModalOpen(true);
                     }}
-                    className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold whitespace-nowrap shrink-0"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
                   >
-                    Confirmer suppression
+                    <Edit3 className="w-3.5 h-3.5" />
+                    <span>Valider / Annoter</span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmDeleteId(null)}
-                    className="px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs"
-                  >
-                    Annuler
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setConfirmDeleteId(a.id)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/30 text-xs font-semibold whitespace-nowrap shrink-0"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Supprimer</span>
-                </button>
-              )}
-            </div>
+                )}
+              </div>
+            )}
             <div className="text-right">
               <div className="text-xs text-slate-500 dark:text-slate-400">Budget prévu</div>
               <div className="text-lg font-bold text-[#0B2545] dark:text-teal-400 font-mono-num">{formatMoney(a.budgetPrevu)}</div>
@@ -202,26 +239,46 @@ export const Module2Performance: React.FC<Module2PerformanceProps> = ({
             <div className="text-xs font-bold text-[#0B2545] dark:text-white">
               Chaîne des 7 étapes administratives (Traker)
             </div>
-            <span className="text-[11px] text-slate-500 dark:text-slate-400">Cliquer sur une étape pour basculer 0 % / 100 %</span>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+              {canFullEdit
+                ? 'Cliquer sur une étape pour basculer 0 % / 100 %'
+                : 'Lecture seule — mise à jour des étapes réservée au Chargé S&E'}
+            </span>
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
-            {stageItems.map(([key, lbl, val]) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => handleToggleStage(key, val)}
-                className={`p-2.5 rounded-lg border text-center text-xs transition-colors ${
-                  val >= 1
-                    ? 'border-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30 dark:border-emerald-800 hover:bg-emerald-100/80'
-                    : 'border-slate-200 bg-slate-50 dark:bg-slate-800 dark:border-slate-700 hover:border-teal-400'
-                }`}
-              >
-                <div className="font-semibold text-slate-800 dark:text-slate-200">{lbl}</div>
-                <div className={`mt-1 font-bold tabular-nums ${val >= 1 ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-500'}`}>
-                  {Math.round((Number(val) || 0) * 100)}%
+            {stageItems.map(([key, lbl, val]) =>
+              canFullEdit ? (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => handleToggleStage(key, val)}
+                  className={`p-2.5 rounded-lg border text-center text-xs transition-colors ${
+                    val >= 1
+                      ? 'border-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30 dark:border-emerald-800 hover:bg-emerald-100/80'
+                      : 'border-slate-200 bg-slate-50 dark:bg-slate-800 dark:border-slate-700 hover:border-teal-400'
+                  }`}
+                >
+                  <div className="font-semibold text-slate-800 dark:text-slate-200">{lbl}</div>
+                  <div className={`mt-1 font-bold tabular-nums ${val >= 1 ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-500'}`}>
+                    {Math.round((Number(val) || 0) * 100)}%
+                  </div>
+                </button>
+              ) : (
+                <div
+                  key={key}
+                  className={`p-2.5 rounded-lg border text-center text-xs ${
+                    val >= 1
+                      ? 'border-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30 dark:border-emerald-800'
+                      : 'border-slate-200 bg-slate-50 dark:bg-slate-800 dark:border-slate-700'
+                  }`}
+                >
+                  <div className="font-semibold text-slate-800 dark:text-slate-200">{lbl}</div>
+                  <div className={`mt-1 font-bold tabular-nums ${val >= 1 ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-500'}`}>
+                    {Math.round((Number(val) || 0) * 100)}%
+                  </div>
                 </div>
-              </button>
-            ))}
+              )
+            )}
           </div>
         </div>
 
@@ -430,12 +487,99 @@ export const Module2Performance: React.FC<Module2PerformanceProps> = ({
         </div>
       </div>
 
-      <EditActivityModal
-        open={editModalOpen}
-        activity={a}
-        onClose={() => setEditModalOpen(false)}
-        onSave={onUpdateActivity}
-      />
+      {canFullEdit && (
+        <EditActivityModal
+          open={editModalOpen}
+          activity={a}
+          onClose={() => setEditModalOpen(false)}
+          onSave={onUpdateActivity}
+        />
+      )}
+
+      {canValidate && validateModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 max-w-lg w-full shadow-2xl overflow-hidden">
+            <div className="px-5 py-3.5 bg-[#091E3A] text-white border-b border-white/10">
+              <h3 className="text-sm font-bold">Validation &amp; annotation Direction — {a.id}</h3>
+              <p className="text-[11px] text-slate-300 mt-0.5">
+                Périmètre éditeur restreint : statut ASAFE, risques et recommandation uniquement.
+              </p>
+            </div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                onUpdateActivity({
+                  ...a,
+                  statusAsafe: draftStatusAsafe.trim() || a.statusAsafe,
+                  risques: draftRisques.trim(),
+                  prochaineAction: draftAction.trim(),
+                });
+                setValidateModalOpen(false);
+              }}
+              className="p-5 space-y-3.5 text-xs"
+            >
+              <div>
+                <label className="font-semibold text-slate-700 dark:text-slate-200 block mb-1">
+                  Statut ASAFE
+                </label>
+                <select
+                  value={draftStatusAsafe}
+                  onChange={(e) => setDraftStatusAsafe(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2"
+                >
+                  <option value="Planifiée">Planifiée</option>
+                  <option value="En cours">En cours</option>
+                  <option value="En attente de validation">En attente de validation</option>
+                  <option value="Terminée">Terminée</option>
+                  <option value="Réalisée">Réalisée</option>
+                  {!['Planifiée', 'En cours', 'En attente de validation', 'Terminée', 'Réalisée'].includes(a.statusAsafe) && (
+                    <option value={a.statusAsafe}>{a.statusAsafe}</option>
+                  )}
+                </select>
+              </div>
+              <div>
+                <label className="font-semibold text-slate-700 dark:text-slate-200 block mb-1">
+                  Difficultés / Risques observés
+                </label>
+                <textarea
+                  rows={3}
+                  value={draftRisques}
+                  onChange={(e) => setDraftRisques(e.target.value)}
+                  placeholder="Documenter un risque, blocage ou point d’arbitrage..."
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="font-semibold text-slate-700 dark:text-slate-200 block mb-1">
+                  Recommandation / Prochaine action Direction
+                </label>
+                <textarea
+                  rows={3}
+                  value={draftAction}
+                  onChange={(e) => setDraftAction(e.target.value)}
+                  placeholder="Orientation ou décision attendue..."
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2"
+                />
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setValidateModalOpen(false)}
+                  className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 font-medium"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold"
+                >
+                  Enregistrer l’annotation
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

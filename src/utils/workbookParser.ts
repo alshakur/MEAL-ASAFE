@@ -9,9 +9,38 @@ import {
   Milestone,
 } from '../types/meal';
 
+export type ImportSheetKind =
+  | 'activities'
+  | 'indicators'
+  | 'milestones'
+  | 'journal'
+  | 'checklist'
+  | 'communes'
+  | 'unknown';
+
+export interface ParsedSheetData {
+  name: string;
+  headers: string[];
+  rows: Array<Record<string, unknown>>;
+  headerRowIndex: number;
+  detectedKind: ImportSheetKind;
+}
+
+export interface ManualMappingConfig {
+  sheetName: string;
+  targetKind: Exclude<ImportSheetKind, 'unknown'>;
+  labelColumn: string;
+  idColumn?: string;
+  amountOrValueColumn?: string;
+  statusOrZoneColumn?: string;
+  dateColumn?: string;
+  ownerOrSourceColumn?: string;
+}
+
 export interface MultiSheetImportPayload {
   fileName: string;
   sheetNames: string[];
+  parsedSheets: ParsedSheetData[];
   extractedActivities: Activity[];
   extractedIndicators: Indicator[];
   extractedMilestones: Milestone[];
@@ -22,14 +51,77 @@ export interface MultiSheetImportPayload {
   previewRows: Array<Record<string, unknown>>;
 }
 
-type SheetKind =
-  | 'activities'
-  | 'indicators'
-  | 'milestones'
-  | 'journal'
-  | 'checklist'
-  | 'communes'
-  | 'unknown';
+const HEADER_KEYWORDS = [
+  'id',
+  'code',
+  'activite',
+  'activity',
+  'intitule',
+  'libelle',
+  'designation',
+  'description',
+  'titre',
+  'title',
+  'action',
+  'tache',
+  'objectif',
+  'statut',
+  'status',
+  'etat',
+  'avancement',
+  'progression',
+  'budget',
+  'montant',
+  'amount',
+  'cout',
+  'cost',
+  'depense',
+  'execute',
+  'engage',
+  'prevu',
+  'rubrique',
+  'beneficiaire',
+  'prestataire',
+  'indicateur',
+  'indicator',
+  'cible',
+  'target',
+  'realisation',
+  'realise',
+  'reference',
+  'baseline',
+  'unite',
+  'unit',
+  'niveau',
+  'gar',
+  'source',
+  'jalon',
+  'livrable',
+  'milestone',
+  'echeance',
+  'date',
+  'mois',
+  'responsable',
+  'porteur',
+  'owner',
+  'zone',
+  'region',
+  'departement',
+  'commune',
+  'localite',
+  'lieu',
+  'latitude',
+  'longitude',
+  'seances',
+  'sessions',
+  'piece',
+  'document',
+  'signe',
+  'preuve',
+  'risques',
+  'draft tdr',
+  'tdr valide',
+];
 
 function formatCellString(val: unknown): string {
   if (val === null || val === undefined) return '';
@@ -51,15 +143,22 @@ function normalizeHeader(str: string): string {
     .trim();
 }
 
-function detectCsvDelimiter(firstLine: string): string {
+function detectCsvDelimiter(sampleText: string): string {
+  const lines = sampleText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0)
+    .slice(0, 8);
   const counts: Record<string, number> = { ';': 0, ',': 0, '\t': 0 };
-  let inQuotes = false;
-  for (let i = 0; i < firstLine.length; i++) {
-    const ch = firstLine[i];
-    if (ch === '"') {
-      inQuotes = !inQuotes;
-    } else if (!inQuotes && (ch === ';' || ch === ',' || ch === '\t')) {
-      counts[ch] += 1;
+  for (const line of lines) {
+    let inQuotes = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === '"') {
+        inQuotes = !inQuotes;
+      } else if (!inQuotes && (ch === ';' || ch === ',' || ch === '\t')) {
+        counts[ch] += 1;
+      }
     }
   }
   if (counts[';'] >= counts[','] && counts[';'] >= counts['\t'] && counts[';'] > 0) return ';';
@@ -78,17 +177,108 @@ export async function readWorkbookFromFile(file: File): Promise<XLSX.WorkBook> {
       text = new TextDecoder('windows-1252').decode(buffer);
     }
     text = text.replace(/^\uFEFF/, '');
-    const firstNonEmptyLine =
-      text.split(/\r?\n/).find((line) => line.trim().length > 0) ?? '';
-    const delimiter = detectCsvDelimiter(firstNonEmptyLine);
+    const delimiter = detectCsvDelimiter(text);
     return XLSX.read(text, { type: 'string', FS: delimiter });
   }
 
   return XLSX.read(new Uint8Array(buffer), { type: 'array', cellDates: true });
 }
 
-function hasAnyHeader(row: Record<string, unknown>, candidates: string[]): boolean {
-  const normKeys = Object.keys(row).map(normalizeHeader);
+function scoreHeaderRow(row: unknown[]): number {
+  const cells = row
+    .map((c) => formatCellString(c))
+    .filter((c) => c.length > 0 && c.length <= 90);
+  if (cells.length === 0) return -1;
+
+  let keywordHits = 0;
+  let numericCount = 0;
+  for (const cell of cells) {
+    if (/^\d+([.,]\d+)?$/.test(cell.replace(/\s+/g, ''))) {
+      numericCount += 1;
+      continue;
+    }
+    const norm = normalizeHeader(cell);
+    if (HEADER_KEYWORDS.some((kw) => norm === kw || norm.includes(kw))) {
+      keywordHits += 1;
+    }
+  }
+  // Prefer rows with recognized MEAL keywords and multiple text headers
+  return keywordHits * 10 + Math.min(cells.length, 15) - numericCount * 3;
+}
+
+function extractSheetWithAutoHeader(sheet: XLSX.WorkSheet, name: string): ParsedSheetData {
+  const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
+    header: 1,
+    defval: '',
+    blankrows: false,
+  });
+
+  if (matrix.length === 0) {
+    return { name, headers: [], rows: [], headerRowIndex: 0, detectedKind: 'unknown' };
+  }
+
+  const scanLimit = Math.min(25, matrix.length);
+  let bestIdx = 0;
+  let bestScore = -Infinity;
+
+  for (let i = 0; i < scanLimit; i++) {
+    const row = matrix[i] || [];
+    const nonEmptyCount = row.filter((c) => formatCellString(c).length > 0).length;
+    if (nonEmptyCount < 1) continue;
+    const score = scoreHeaderRow(row);
+    // Require >= 2 columns if available to skip single-cell title banners
+    const adjustedScore = nonEmptyCount === 1 && matrix.length > 1 ? score - 20 : score;
+    if (adjustedScore > bestScore) {
+      bestScore = adjustedScore;
+      bestIdx = i;
+    }
+  }
+
+  const rawHeaders = matrix[bestIdx] || [];
+  const usedNames = new Map<string, number>();
+  const colMapping: Array<{ colIdx: number; key: string }> = [];
+
+  for (let c = 0; c < rawHeaders.length; c++) {
+    const base = formatCellString(rawHeaders[c]) || `Colonne_${c + 1}`;
+    const count = (usedNames.get(base) || 0) + 1;
+    usedNames.set(base, count);
+    const key = count > 1 ? `${base}_${count}` : base;
+    // Keep only named columns or columns that actually have data below
+    const hasData = matrix
+      .slice(bestIdx + 1)
+      .some((r) => formatCellString((r || [])[c]).length > 0);
+    if (formatCellString(rawHeaders[c]).length > 0 || hasData) {
+      colMapping.push({ colIdx: c, key });
+    }
+  }
+
+  const rows: Array<Record<string, unknown>> = [];
+  for (let rIdx = bestIdx + 1; rIdx < matrix.length; rIdx++) {
+    const rawRow = matrix[rIdx] || [];
+    const obj: Record<string, unknown> = {};
+    let hasValue = false;
+    for (const { colIdx, key } of colMapping) {
+      const val = rawRow[colIdx] ?? '';
+      if (formatCellString(val).length > 0) hasValue = true;
+      obj[key] = val;
+    }
+    if (hasValue) rows.push(obj);
+  }
+
+  const headers = colMapping.map((m) => m.key);
+  const detectedKind = classifySheetByNameAndHeaders(name, headers);
+
+  return {
+    name,
+    headers,
+    rows,
+    headerRowIndex: bestIdx,
+    detectedKind,
+  };
+}
+
+function hasAnyHeader(headers: string[], candidates: string[]): boolean {
+  const normKeys = headers.map(normalizeHeader);
   return candidates.some((cand) => {
     const nc = normalizeHeader(cand);
     return normKeys.some((k) => k === nc || k.includes(nc));
@@ -136,62 +326,69 @@ function parseStageVal(val: unknown): number {
   return Math.max(0, Math.min(1, n));
 }
 
-function findSheet(wb: XLSX.WorkBook, patterns: RegExp[]): XLSX.WorkSheet | null {
-  for (const pat of patterns) {
-    const name = wb.SheetNames.find((n) => pat.test(n));
-    if (name) return wb.Sheets[name];
-  }
-  return null;
-}
+function classifySheetByNameAndHeaders(sheetName: string, headers: string[]): ImportSheetKind {
+  if (headers.length === 0) return 'unknown';
 
-function classifySheetByHeaders(rows: Array<Record<string, unknown>>): SheetKind {
-  const sample = rows[0];
-  if (!sample) return 'unknown';
+  if (/tracker se ong/i.test(sheetName)) return 'activities';
+  if (/journal|depense|dépense|financier/i.test(sheetName)) return 'journal';
+  if (/indicateur|\bgar\b/i.test(sheetName)) return 'indicators';
+  if (/jalon|programmation|calendrier/i.test(sheetName)) return 'milestones';
+  if (/checklist|piece|pièce/i.test(sheetName)) return 'checklist';
+  if (/zone|geo|géo|commune/i.test(sheetName)) return 'communes';
+  if (/^activit|asafe|traker|tracker/i.test(sheetName)) return 'activities';
 
-  const hasMontant = hasAnyHeader(sample, ['Montant (FCFA)', 'Montant']);
-  const hasJournalKeys = hasAnyHeader(sample, [
+  const hasMontant = hasAnyHeader(headers, ['Montant (FCFA)', 'Montant', 'Amount', 'Coût', 'Cout', 'Cost']);
+  const hasJournalKeys = hasAnyHeader(headers, [
     'Rubrique',
     'Code rubrique',
     'Libellé Dépense',
     'Libelle Depense',
     'Bénéficiaire',
     'Beneficiaire',
+    'Prestataire',
   ]);
   if (hasMontant && hasJournalKeys) return 'journal';
 
-  const hasIndicateur = hasAnyHeader(sample, ['Indicateur']);
-  const hasIndMetrics = hasAnyHeader(sample, ['Cible', 'Réalisation', 'Realisation', 'Niveau GAR', 'Niveau']);
+  const hasIndicateur = hasAnyHeader(headers, ['Indicateur', 'Indicator']);
+  const hasIndMetrics = hasAnyHeader(headers, ['Cible', 'Target', 'Réalisation', 'Realisation', 'Niveau GAR', 'Niveau']);
   if (hasIndicateur && hasIndMetrics) return 'indicators';
 
   if (
-    hasAnyHeader(sample, ['Livrable / Jalon']) ||
-    (hasAnyHeader(sample, ['Mois tableau', 'Date ISO']) && hasAnyHeader(sample, ['Jalon', 'Livrable']))
+    hasAnyHeader(headers, ['Livrable / Jalon', 'Milestone']) ||
+    (hasAnyHeader(headers, ['Mois tableau', 'Date ISO', 'Date proposée']) &&
+      hasAnyHeader(headers, ['Jalon', 'Livrable']))
   ) {
     return 'milestones';
   }
 
   if (
-    hasAnyHeader(sample, ['Pièce clé', 'Piece cle']) ||
-    (hasAnyHeader(sample, ['Signé', 'Signed']) && hasAnyHeader(sample, ['Document', 'Activité ID']))
+    hasAnyHeader(headers, ['Pièce clé', 'Piece cle']) ||
+    (hasAnyHeader(headers, ['Signé', 'Signed']) && hasAnyHeader(headers, ['Document', 'Activité ID']))
   ) {
     return 'checklist';
   }
 
   if (
-    hasAnyHeader(sample, ['Commune']) &&
-    hasAnyHeader(sample, ['Latitude', 'Longitude', 'Département', 'Departement', 'Séances', 'Sessions'])
+    hasAnyHeader(headers, ['Commune', 'Localité', 'Localite']) &&
+    hasAnyHeader(headers, ['Latitude', 'Longitude', 'Département', 'Departement', 'Séances', 'Sessions'])
   ) {
     return 'communes';
   }
 
   if (
-    hasAnyHeader(sample, [
+    hasAnyHeader(headers, [
       'Activité',
       'Activite',
+      'Activity',
       'Objectif spécifique',
       'Avancement Traker (%)',
+      'Avancement',
       'Budget Prévu (FCFA)',
+      'Budget',
       'Statut ASAFE',
+      'Statut',
+      'Status',
+      'Responsable',
     ])
   ) {
     return 'activities';
@@ -200,31 +397,500 @@ function classifySheetByHeaders(rows: Array<Record<string, unknown>>): SheetKind
   return 'unknown';
 }
 
-function findSheetByNameOrHeaders(
-  wb: XLSX.WorkBook,
-  namePatterns: RegExp[],
-  expectedKind: SheetKind
-): XLSX.WorkSheet | null {
-  const byName = findSheet(wb, namePatterns);
-  if (byName) return byName;
+function buildActivitiesFromRows(
+  rows: Array<Record<string, unknown>>,
+  fileName: string,
+  activityStageProvidedIds: string[]
+): Activity[] {
+  const validActRows = rows.filter((r) => {
+    const title = formatCellString(
+      pickField(r, [
+        'Activité',
+        'Activite',
+        'Activity',
+        'Intitulé',
+        'Intitule',
+        'Libellé',
+        'Libelle',
+        'Désignation',
+        'Designation',
+        'Description',
+        'Action',
+        'Tâche',
+        'Tache',
+        'Titre',
+        'Title',
+        'Nom',
+        'Name',
+      ])
+    );
+    const id = formatCellString(pickField(r, ['ID', 'id', 'Code']));
+    return Boolean(title || id);
+  });
 
-  for (const name of wb.SheetNames) {
-    const sheet = wb.Sheets[name];
-    const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '' });
-    if (classifySheetByHeaders(rows) === expectedKind) {
-      return sheet;
+  return validActRows.slice(0, 200).map((r, idx) => {
+    const idVal =
+      formatCellString(pickField(r, ['ID', 'id', 'Référence', 'Reference'])) ||
+      `IMP-${String(idx + 1).padStart(3, '0')}`;
+    const codeVal = formatCellString(pickField(r, ['Code', 'code'])) || `A${idx + 1}`;
+    const titleVal =
+      formatCellString(
+        pickField(r, [
+          'Activité',
+          'Activite',
+          'Activity',
+          'Intitulé',
+          'Intitule',
+          'Libellé',
+          'Libelle',
+          'Désignation',
+          'Designation',
+          'Description',
+          'Action',
+          'Tâche',
+          'Tache',
+          'Titre',
+          'Title',
+          'Nom',
+          'Name',
+        ])
+      ) ||
+      formatCellString(Object.values(r).find((v) => formatCellString(v).length > 0)) ||
+      `Activité ${idx + 1}`;
+    const zonesRaw = formatCellString(
+      pickField(r, ['Zones', 'Zone', 'Région', 'Region', 'Commune', 'Localité', 'Localite', 'Lieu'])
+    );
+    const zones = zonesRaw
+      ? zonesRaw
+          .split(/[,;]/)
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : [];
+    const hasStageColumns = hasAnyHeader(Object.keys(r), [
+      'Avancement Traker (%)',
+      'Avancement',
+      'Progression',
+      'Progress',
+      'Draft TdR',
+      'TdR validé',
+      'Soumission CSVA',
+      'Programmation',
+      'Validation',
+      'Exécution',
+      'Rapport',
+    ]);
+    if (hasStageColumns) {
+      activityStageProvidedIds.push(idVal);
     }
+
+    const pctRaw = parseOptionalNum(
+      pickField(r, ['Avancement Traker (%)', 'Avancement', 'Progression', 'Progress'])
+    );
+    const allDone = pctRaw !== null && pctRaw >= 100;
+    const stages = {
+      draftTdr: parseStageVal(pickField(r, ['Draft TdR']) || (allDone || (pctRaw ?? 0) >= 15 ? 1 : 0)),
+      tdrValide: parseStageVal(pickField(r, ['TdR validé', 'TDR valide']) || (allDone || (pctRaw ?? 0) >= 30 ? 1 : 0)),
+      soumissionCsva: parseStageVal(pickField(r, ['Soumission CSVA']) || (allDone || (pctRaw ?? 0) >= 45 ? 1 : 0)),
+      programmation: parseStageVal(pickField(r, ['Programmation']) || (allDone || (pctRaw ?? 0) >= 60 ? 1 : 0)),
+      validation: parseStageVal(pickField(r, ['Validation']) || (allDone || (pctRaw ?? 0) >= 75 ? 1 : 0)),
+      execution: parseStageVal(pickField(r, ['Exécution', 'Execution']) || (allDone || (pctRaw ?? 0) >= 90 ? 1 : 0)),
+      rapport: parseStageVal(pickField(r, ['Rapport']) || (allDone ? 1 : 0)),
+    };
+
+    return {
+      id: idVal,
+      code: codeVal,
+      title: titleVal,
+      shortTitle: titleVal.slice(0, 85),
+      objective: formatCellString(pickField(r, ['Objectif spécifique', 'Objectif', 'Objective'])),
+      targetDesc: formatCellString(pickField(r, ['Cible', 'Target', 'Public cible'])),
+      responsableAsafe: formatCellString(
+        pickField(r, ['Responsable ASAFE', 'Responsable', 'Owner', 'Porteur', 'Chargé'])
+      ),
+      responsableTracker: formatCellString(
+        pickField(r, ['Responsable Tracker', 'Responsable', 'Owner', 'Porteur', 'Chargé'])
+      ),
+      statusAsafe: formatCellString(
+        pickField(r, ['Statut ASAFE', 'État d’avancement', 'Statut', 'Status', 'État', 'Etat'])
+      ),
+      statusTracker: formatCellString(
+        pickField(r, ['Statut Traker', 'Statut Tracker', 'Statut', 'Status', 'État', 'Etat'])
+      ),
+      zones,
+      regionTracker: formatCellString(pickField(r, ['Région', 'Region', 'Zones', 'Zone'])) || zones[0] || '',
+      echeanceAsafe: formatCellString(pickField(r, ['Échéance ASAFE', 'Échéance', 'Echeance', 'Date fin', 'Deadline'])),
+      dateDebut: formatCellString(pickField(r, ['Date début', 'Date debut', 'Début', 'Start'])),
+      dateFin: formatCellString(pickField(r, ['Date fin', 'Fin', 'End'])),
+      budgetPrevu: parseOptionalNum(
+        pickField(r, ['Budget Prévu (FCFA)', 'Budget prévu', 'Budget', 'Montant prévu', 'Coût', 'Cost'])
+      ),
+      budgetEngage: parseOptionalNum(
+        pickField(r, ['Budget Engagé (FCFA)', 'Budget engagé', 'Dépenses engagées'])
+      ),
+      budgetExecute: parseOptionalNum(
+        pickField(r, ['Budget Exécuté (FCFA)', 'Budget exécuté', 'Dépenses exécutées', 'Montant exécuté'])
+      ),
+      beneficiairesPrevus: parseOptionalNum(
+        pickField(r, ['Bénéficiaires prévus', 'Cible quantitative', 'Bénéficiaires cible'])
+      ),
+      beneficiairesPrevusNote: formatCellString(pickField(r, ['Note bénéficiaires', 'Cible'])),
+      beneficiairesTouches: parseOptionalNum(
+        pickField(r, ['Bénéficiaires touchés', 'Réalisé bénéficiaires', 'Participants'])
+      ),
+      livrableTracker: formatCellString(pickField(r, ['Livrable', 'Résultat attendu / livrable'])),
+      preuve: formatCellString(pickField(r, ['Preuve', 'Éléments de preuve'])),
+      risques: formatCellString(pickField(r, ['Risques', 'Observations / Risques', 'Blocages'])),
+      prochaineAction: formatCellString(pickField(r, ['Prochaine action', 'Suivi'])),
+      stages,
+    };
+  });
+}
+
+function buildIndicatorsFromRows(
+  rows: Array<Record<string, unknown>>,
+  fallbackActivityId: string
+): Indicator[] {
+  return rows
+    .filter((r) => formatCellString(pickField(r, ['Indicateur', 'Indicator', 'Libellé', 'label'])).length > 0)
+    .map((r, idx) => {
+      const realized = parseOptionalNum(
+        pickField(r, ['Réalisation', 'Realisation', 'Réalisé', 'Realise', 'Actual', 'Valeur actuelle'])
+      );
+      return {
+        id: formatCellString(pickField(r, ['ID', 'id'])) || `IND-${String(idx + 1).padStart(2, '0')}`,
+        activityId:
+          formatCellString(pickField(r, ['Activité', 'Activite', 'ActivityID', 'Activity'])) ||
+          fallbackActivityId ||
+          'GEN',
+        level: normalizeGarLevel(formatCellString(pickField(r, ['Niveau GAR', 'Niveau', 'Level'])) || 'Produit'),
+        label: formatCellString(pickField(r, ['Indicateur', 'Indicator', 'Libellé', 'label'])),
+        baseline: parseOptionalNum(pickField(r, ['Référence', 'Baseline', 'Base'])),
+        target: parseOptionalNum(pickField(r, ['Cible', 'Target'])),
+        unit: formatCellString(pickField(r, ['Unité', 'Unite', 'Unit'])),
+        realized,
+        source: formatCellString(pickField(r, ['Source', 'Vérification'])) || 'À documenter',
+        verified: realized !== null,
+      };
+    });
+}
+
+function buildMilestonesFromRows(rows: Array<Record<string, unknown>>): Milestone[] {
+  return rows
+    .filter(
+      (r) =>
+        formatCellString(pickField(r, ['Livrable / Jalon', 'Livrable', 'Jalon', 'Milestone', 'deliverable'])).length >
+        0
+    )
+    .map((r, idx) => {
+      const isoDate = formatCellString(pickField(r, ['Date ISO', 'ISO', 'isoDate']));
+      const dateText = formatCellString(pickField(r, ['Date proposée', 'Date', 'dateText'])) || isoDate;
+      return {
+        id: formatCellString(pickField(r, ['ID', 'id'])) || `JAL-${String(idx + 1).padStart(2, '0')}`,
+        monthGroup: (formatCellString(pickField(r, ['Mois tableau', 'Mois', 'monthGroup'])) || 'MOIS').toUpperCase(),
+        activityCode: formatCellString(pickField(r, ['Code activité', 'Activité', 'activityCode'])) || 'A1',
+        label: formatCellString(pickField(r, ['Type', 'Libellé', 'Activité', 'label'])) || 'Jalon',
+        dateText,
+        isoDate: /^\d{4}-\d{2}-\d{2}$/.test(isoDate) ? isoDate : '',
+        deliverable: formatCellString(
+          pickField(r, ['Livrable / Jalon', 'Livrable', 'Jalon', 'Milestone', 'deliverable'])
+        ),
+        owner: formatCellString(pickField(r, ['Responsable', 'Porteur', 'owner'])) || 'Équipe projet',
+        zone: formatCellString(pickField(r, ['Zone', 'Commune'])),
+        mismatchMonth: /oui|true|1/i.test(formatCellString(pickField(r, ['Décalage', 'mismatchMonth']))),
+      };
+    });
+}
+
+function buildJournalFromRows(rows: Array<Record<string, unknown>>): JournalEntry[] {
+  return rows
+    .filter((r) => parseOptionalNum(pickField(r, ['Montant (FCFA)', 'Montant', 'Amount', 'montant'])) !== null)
+    .map((r, idx) => {
+      const rawDate = formatCellString(pickField(r, ['Date']));
+      const rawBenef = formatCellString(pickField(r, ['Bénéficiaire', 'Beneficiaire', 'Prestataire']));
+      return {
+        row: parseOptionalNum(pickField(r, ['Ligne', 'L.', 'Row'])) ?? idx + 1,
+        date: /manquant/i.test(rawDate) ? '' : rawDate,
+        rubrique: formatCellString(pickField(r, ['Rubrique', 'Code rubrique', 'Catégorie'])) || `R.${idx + 1}`,
+        libelleRubrique: formatCellString(pickField(r, ['Libellé Rubrique', 'Libelle Rubrique', 'Catégorie'])),
+        beneficiaire: /manquant/i.test(rawBenef) ? '' : rawBenef,
+        libelleDepense: formatCellString(
+          pickField(r, ['Libellé Dépense', 'Libelle Depense', 'Libellé', 'Description'])
+        ),
+        refPiece: formatCellString(pickField(r, ['Réf. pièce', 'Ref', 'Rubrique'])),
+        montant: parseOptionalNum(pickField(r, ['Montant (FCFA)', 'Montant', 'Amount', 'montant'])) ?? 0,
+        mode: formatCellString(pickField(r, ['Mode', 'Mode de paiement'])) || 'Espèces',
+        commentaires: formatCellString(pickField(r, ['Commentaires', 'N° pièce / chèque', 'Observations'])),
+      };
+    });
+}
+
+function buildChecklistFromRows(
+  rows: Array<Record<string, unknown>>,
+  fallbackActivityId: string
+): AuditChecklistItem[] {
+  return rows
+    .filter((r) => formatCellString(pickField(r, ['Pièce clé', 'Piece cle', 'Document', 'document'])).length > 0)
+    .map((r, idx) => {
+      const signedRaw = formatCellString(pickField(r, ['Signé', 'Signed']));
+      const statusRaw = formatCellString(pickField(r, ['Statut', 'Status'])) || 'Archivé';
+      const isSigned =
+        /oui|true|1|sign[ée]|archiv|v[ée]rifi|complet/i.test(signedRaw || statusRaw) &&
+        !/à signer/i.test(statusRaw) &&
+        !/non|false|0/i.test(signedRaw);
+      const status: AuditChecklistItem['status'] = /à signer/i.test(statusRaw)
+        ? 'À signer (p.13)'
+        : /v[ée]rifi/i.test(statusRaw)
+        ? 'Vérifié'
+        : /complet/i.test(statusRaw)
+        ? 'Complet / Joint'
+        : 'Archivé';
+      return {
+        id: formatCellString(pickField(r, ['ID', 'id'])) || `CHK-${String(idx + 1).padStart(2, '0')}`,
+        activityId:
+          formatCellString(pickField(r, ['Activité ID', 'ActivityID', 'Activité'])) ||
+          fallbackActivityId ||
+          'GEN',
+        activityLabel: formatCellString(pickField(r, ['Libellé Activité', 'Activité'])) || 'Document projet',
+        document: formatCellString(pickField(r, ['Pièce clé', 'Piece cle', 'Document', 'document'])),
+        status: isSigned ? status : 'À signer (p.13)',
+        signed: isSigned,
+        notes: formatCellString(pickField(r, ['Notes', 'Observations'])) || undefined,
+      };
+    });
+}
+
+function buildCommunesFromRows(rows: Array<Record<string, unknown>>): GeoCommune[] {
+  return rows
+    .filter((r) => formatCellString(pickField(r, ['Commune', 'Nom', 'Zone', 'Localité', 'Localite'])).length > 0)
+    .map((r) => {
+      const lat = parseOptionalNum(pickField(r, ['Latitude', 'Lat'])) ?? 14.7167;
+      const lng = parseOptionalNum(pickField(r, ['Longitude', 'Lng', 'Lon'])) ?? -17.4677;
+      const actsRaw = formatCellString(pickField(r, ['Activités', 'Activites']));
+      const partnersRaw = formatCellString(pickField(r, ['Partenaires']));
+      return {
+        name: formatCellString(pickField(r, ['Commune', 'Nom', 'Zone', 'Localité', 'Localite'])),
+        dept: formatCellString(pickField(r, ['Département', 'Departement', 'Dept'])) || 'Non précisé',
+        region: formatCellString(pickField(r, ['Région', 'Region'])) || 'Non précisée',
+        lat,
+        lng,
+        color: '#0D9488',
+        sessionsA3: parseOptionalNum(pickField(r, ['Séances', 'Sessions'])) ?? 0,
+        benefF: parseOptionalNum(pickField(r, ['Femmes / Filles', 'Femmes', 'Filles'])),
+        benefH: parseOptionalNum(pickField(r, ['Hommes / Garçons', 'Garçons', 'Hommes'])),
+        benefPrevusNote: formatCellString(pickField(r, ['Note bénéficiaires', 'Note'])) || 'Zone importée',
+        activities: actsRaw ? actsRaw.split(/[,;]/).map((s) => s.trim()).filter(Boolean) : [],
+        partners: partnersRaw ? partnersRaw.split(/[,;]/).map((s) => s.trim()).filter(Boolean) : [],
+        budgetCommune: parseOptionalNum(pickField(r, ['Budget (FCFA)', 'Budget'])),
+        budgetNote: formatCellString(pickField(r, ['Note budget'])),
+      };
+    });
+}
+
+export function buildPayloadFromManualMapping(
+  basePayload: MultiSheetImportPayload,
+  mapping: ManualMappingConfig
+): MultiSheetImportPayload {
+  const sheet = basePayload.parsedSheets.find((s) => s.name === mapping.sheetName);
+  if (!sheet || !mapping.labelColumn) {
+    return basePayload;
   }
-  return null;
+
+  const next: MultiSheetImportPayload = {
+    ...basePayload,
+    extractedActivities: [],
+    extractedIndicators: [],
+    extractedMilestones: [],
+    extractedJournal: [],
+    extractedChecklist: [],
+    extractedCommunes: [],
+    activityStageProvidedIds: [],
+    previewRows: sheet.rows.slice(0, 10),
+  };
+
+  const rows = sheet.rows.slice(0, 200);
+  if (mapping.targetKind === 'activities') {
+    next.extractedActivities = rows
+      .filter((r) => formatCellString(r[mapping.labelColumn]).length > 0)
+      .map((r, idx) => {
+        const title = formatCellString(r[mapping.labelColumn]);
+        const idVal =
+          (mapping.idColumn && formatCellString(r[mapping.idColumn])) ||
+          `IMP-${String(idx + 1).padStart(3, '0')}`;
+        const zoneOrStatus = mapping.statusOrZoneColumn
+          ? formatCellString(r[mapping.statusOrZoneColumn])
+          : '';
+        return {
+          id: idVal,
+          code: `A${idx + 1}`,
+          title,
+          shortTitle: title.slice(0, 85),
+          objective: `Activité importée (${basePayload.fileName})`,
+          targetDesc: 'À préciser',
+          responsableAsafe:
+            (mapping.ownerOrSourceColumn && formatCellString(r[mapping.ownerOrSourceColumn])) ||
+            'À assigner',
+          responsableTracker:
+            (mapping.ownerOrSourceColumn && formatCellString(r[mapping.ownerOrSourceColumn])) ||
+            'À assigner',
+          statusAsafe: zoneOrStatus || 'Planifiée',
+          statusTracker: zoneOrStatus || 'Planifiée',
+          zones: ['Zone à préciser'],
+          regionTracker: '',
+          echeanceAsafe: mapping.dateColumn ? formatCellString(r[mapping.dateColumn]) : '',
+          dateDebut: '',
+          dateFin: mapping.dateColumn ? formatCellString(r[mapping.dateColumn]) : '',
+          budgetPrevu: mapping.amountOrValueColumn
+            ? parseOptionalNum(r[mapping.amountOrValueColumn])
+            : null,
+          budgetEngage: null,
+          budgetExecute: null,
+          beneficiairesPrevus: null,
+          beneficiairesPrevusNote: '',
+          beneficiairesTouches: null,
+          livrableTracker: title,
+          preuve: '',
+          risques: '',
+          prochaineAction: '',
+          stages: {
+            draftTdr: 0,
+            tdrValide: 0,
+            soumissionCsva: 0,
+            programmation: 0,
+            validation: 0,
+            execution: 0,
+            rapport: 0,
+          },
+        };
+      });
+  } else if (mapping.targetKind === 'indicators') {
+    next.extractedIndicators = rows
+      .filter((r) => formatCellString(r[mapping.labelColumn]).length > 0)
+      .map((r, idx) => {
+        const realized = mapping.amountOrValueColumn
+          ? parseOptionalNum(r[mapping.amountOrValueColumn])
+          : null;
+        return {
+          id:
+            (mapping.idColumn && formatCellString(r[mapping.idColumn])) ||
+            `IND-${String(idx + 1).padStart(2, '0')}`,
+          activityId: 'GEN',
+          level: 'Produit',
+          label: formatCellString(r[mapping.labelColumn]),
+          baseline: null,
+          target: mapping.statusOrZoneColumn ? parseOptionalNum(r[mapping.statusOrZoneColumn]) : null,
+          unit: '',
+          realized,
+          source:
+            (mapping.ownerOrSourceColumn && formatCellString(r[mapping.ownerOrSourceColumn])) ||
+            basePayload.fileName,
+          verified: realized !== null,
+        };
+      });
+  } else if (mapping.targetKind === 'journal') {
+    next.extractedJournal = rows
+      .map((r, idx) => {
+        const montant = mapping.amountOrValueColumn
+          ? parseOptionalNum(r[mapping.amountOrValueColumn])
+          : parseOptionalNum(r[mapping.labelColumn]);
+        if (montant === null) return null;
+        return {
+          row: idx + 1,
+          date: mapping.dateColumn ? formatCellString(r[mapping.dateColumn]) : '',
+          rubrique:
+            (mapping.idColumn && formatCellString(r[mapping.idColumn])) || `R.${idx + 1}`,
+          libelleRubrique: '',
+          beneficiaire: mapping.ownerOrSourceColumn
+            ? formatCellString(r[mapping.ownerOrSourceColumn])
+            : '',
+          libelleDepense: formatCellString(r[mapping.labelColumn]),
+          refPiece: '',
+          montant,
+          mode: mapping.statusOrZoneColumn
+            ? formatCellString(r[mapping.statusOrZoneColumn]) || 'Espèces'
+            : 'Espèces',
+          commentaires: '',
+        };
+      })
+      .filter((item): item is JournalEntry => item !== null);
+  } else if (mapping.targetKind === 'milestones') {
+    next.extractedMilestones = rows
+      .filter((r) => formatCellString(r[mapping.labelColumn]).length > 0)
+      .map((r, idx) => {
+        const dateText = mapping.dateColumn ? formatCellString(r[mapping.dateColumn]) : '';
+        return {
+          id:
+            (mapping.idColumn && formatCellString(r[mapping.idColumn])) ||
+            `JAL-${String(idx + 1).padStart(2, '0')}`,
+          monthGroup: 'MOIS',
+          activityCode: 'A1',
+          label: formatCellString(r[mapping.labelColumn]).slice(0, 48),
+          dateText,
+          isoDate: /^\d{4}-\d{2}-\d{2}$/.test(dateText) ? dateText : '',
+          deliverable: formatCellString(r[mapping.labelColumn]),
+          owner:
+            (mapping.ownerOrSourceColumn && formatCellString(r[mapping.ownerOrSourceColumn])) ||
+            'Équipe projet',
+          zone: mapping.statusOrZoneColumn ? formatCellString(r[mapping.statusOrZoneColumn]) : '',
+          mismatchMonth: false,
+        };
+      });
+  } else if (mapping.targetKind === 'checklist') {
+    next.extractedChecklist = rows
+      .filter((r) => formatCellString(r[mapping.labelColumn]).length > 0)
+      .map((r, idx) => {
+        const statusRaw = mapping.statusOrZoneColumn
+          ? formatCellString(r[mapping.statusOrZoneColumn])
+          : 'Archivé';
+        const isSigned = !/à signer|non|false/i.test(statusRaw);
+        return {
+          id:
+            (mapping.idColumn && formatCellString(r[mapping.idColumn])) ||
+            `CHK-${String(idx + 1).padStart(2, '0')}`,
+          activityId: 'GEN',
+          activityLabel:
+            (mapping.ownerOrSourceColumn && formatCellString(r[mapping.ownerOrSourceColumn])) ||
+            'Document projet',
+          document: formatCellString(r[mapping.labelColumn]),
+          status: isSigned ? 'Archivé' : 'À signer (p.13)',
+          signed: isSigned,
+        };
+      });
+  } else if (mapping.targetKind === 'communes') {
+    next.extractedCommunes = rows
+      .filter((r) => formatCellString(r[mapping.labelColumn]).length > 0)
+      .map((r) => ({
+        name: formatCellString(r[mapping.labelColumn]),
+        dept: mapping.statusOrZoneColumn
+          ? formatCellString(r[mapping.statusOrZoneColumn]) || 'Non précisé'
+          : 'Non précisé',
+        region: mapping.ownerOrSourceColumn
+          ? formatCellString(r[mapping.ownerOrSourceColumn]) || 'Non précisée'
+          : 'Non précisée',
+        lat: 14.7167,
+        lng: -17.4677,
+        color: '#0D9488',
+        sessionsA3: 0,
+        benefF: null,
+        benefH: null,
+        benefPrevusNote: 'Zone importée',
+        activities: [],
+        partners: [],
+        budgetCommune: mapping.amountOrValueColumn
+          ? parseOptionalNum(r[mapping.amountOrValueColumn])
+          : null,
+        budgetNote: '',
+      }));
+  }
+
+  return next;
 }
 
 export function parseWorkbookMultiSheet(wb: XLSX.WorkBook, fileName: string): MultiSheetImportPayload {
-  const sheetNames = wb.SheetNames;
-  const firstSheet = wb.Sheets[sheetNames[0]];
-  const firstRows = firstSheet
-    ? XLSX.utils.sheet_to_json<Record<string, unknown>>(firstSheet, { defval: '' })
-    : [];
-
+  const sheetNames = wb.SheetNames || [];
+  const parsedSheets = sheetNames.map((name) =>
+    extractSheetWithAutoHeader(wb.Sheets[name], name)
+  );
+  const firstSheetRows = parsedSheets[0]?.rows || [];
   const activityStageProvidedIds: string[] = [];
 
   // 1. Activities
@@ -288,233 +954,40 @@ export function parseWorkbookMultiSheet(wb: XLSX.WorkBook, fileName: string): Mu
   }
 
   if (extractedActivities.length === 0) {
-    const actSheet = findSheetByNameOrHeaders(
-      wb,
-      [/^activit/i, /asafe/i, /traker/i],
-      'activities'
-    );
-    const actRows = actSheet ? XLSX.utils.sheet_to_json<Record<string, unknown>>(actSheet, { defval: '' }) : [];
-    const validActRows = actRows.filter((r) => {
-      const title = formatCellString(pickField(r, ['Activité', 'Activite', 'Intitulé', 'title']));
-      const id = formatCellString(pickField(r, ['ID', 'id']));
-      return Boolean(title || id);
-    });
-    if (validActRows.length > 0) {
-      extractedActivities = validActRows.slice(0, 200).map((r, idx) => {
-        const idVal = formatCellString(pickField(r, ['ID', 'id'])) || `IMP-${String(idx + 1).padStart(3, '0')}`;
-        const codeVal = formatCellString(pickField(r, ['Code'])) || `A${idx + 1}`;
-        const titleVal =
-          formatCellString(pickField(r, ['Activité', 'Activite', 'Intitulé', 'title'])) ||
-          formatCellString(Object.values(r)[0]) ||
-          `Activité ${idx + 1}`;
-        const zonesRaw = formatCellString(pickField(r, ['Zones', 'Zone', 'Région', 'Commune']));
-        const zones = zonesRaw
-          ? zonesRaw
-              .split(/[,;]/)
-              .map((s) => s.trim())
-              .filter(Boolean)
-          : [];
-        const hasStageColumns = hasAnyHeader(r, [
-          'Avancement Traker (%)',
-          'Avancement',
-          'Progression',
-          'Draft TdR',
-          'TdR validé',
-          'Soumission CSVA',
-          'Programmation',
-          'Validation',
-          'Exécution',
-          'Rapport',
-        ]);
-        if (hasStageColumns) {
-          activityStageProvidedIds.push(idVal);
-        }
-
-        const pctRaw = parseOptionalNum(pickField(r, ['Avancement Traker (%)', 'Avancement', 'Progression']));
-        const allDone = pctRaw !== null && pctRaw >= 100;
-        const stages = {
-          draftTdr: parseStageVal(pickField(r, ['Draft TdR']) || (allDone || (pctRaw ?? 0) >= 15 ? 1 : 0)),
-          tdrValide: parseStageVal(pickField(r, ['TdR validé', 'TDR valide']) || (allDone || (pctRaw ?? 0) >= 30 ? 1 : 0)),
-          soumissionCsva: parseStageVal(pickField(r, ['Soumission CSVA']) || (allDone || (pctRaw ?? 0) >= 45 ? 1 : 0)),
-          programmation: parseStageVal(pickField(r, ['Programmation']) || (allDone || (pctRaw ?? 0) >= 60 ? 1 : 0)),
-          validation: parseStageVal(pickField(r, ['Validation']) || (allDone || (pctRaw ?? 0) >= 75 ? 1 : 0)),
-          execution: parseStageVal(pickField(r, ['Exécution', 'Execution']) || (allDone || (pctRaw ?? 0) >= 90 ? 1 : 0)),
-          rapport: parseStageVal(pickField(r, ['Rapport']) || (allDone ? 1 : 0)),
-        };
-
-        return {
-          id: idVal,
-          code: codeVal,
-          title: titleVal,
-          shortTitle: titleVal.slice(0, 85),
-          objective: formatCellString(pickField(r, ['Objectif spécifique', 'Objectif'])),
-          targetDesc: formatCellString(pickField(r, ['Cible'])),
-          responsableAsafe: formatCellString(pickField(r, ['Responsable ASAFE', 'Responsable'])),
-          responsableTracker: formatCellString(pickField(r, ['Responsable Tracker', 'Responsable'])),
-          statusAsafe: formatCellString(pickField(r, ['Statut ASAFE', 'État d’avancement', 'Statut'])),
-          statusTracker: formatCellString(pickField(r, ['Statut Traker', 'Statut Tracker', 'Statut'])),
-          zones,
-          regionTracker: formatCellString(pickField(r, ['Région', 'Zones', 'Zone'])) || zones[0] || '',
-          echeanceAsafe: formatCellString(pickField(r, ['Échéance ASAFE', 'Échéance', 'Date fin'])),
-          dateDebut: formatCellString(pickField(r, ['Date début', 'Date debut'])),
-          dateFin: formatCellString(pickField(r, ['Date fin'])),
-          budgetPrevu: parseOptionalNum(pickField(r, ['Budget Prévu (FCFA)', 'Budget prévu', 'Budget'])),
-          budgetEngage: parseOptionalNum(pickField(r, ['Budget Engagé (FCFA)', 'Dépenses engagées'])),
-          budgetExecute: parseOptionalNum(pickField(r, ['Budget Exécuté (FCFA)', 'Budget exécuté', 'Dépenses exécutées'])),
-          beneficiairesPrevus: parseOptionalNum(pickField(r, ['Bénéficiaires prévus', 'Cible quantitative'])),
-          beneficiairesPrevusNote: formatCellString(pickField(r, ['Note bénéficiaires', 'Cible'])),
-          beneficiairesTouches: parseOptionalNum(pickField(r, ['Bénéficiaires touchés', 'Réalisé bénéficiaires'])),
-          livrableTracker: formatCellString(pickField(r, ['Livrable', 'Résultat attendu / livrable'])),
-          preuve: formatCellString(pickField(r, ['Preuve', 'Éléments de preuve'])),
-          risques: formatCellString(pickField(r, ['Risques', 'Observations / Risques'])),
-          prochaineAction: formatCellString(pickField(r, ['Prochaine action'])),
-          stages,
-        };
-      });
+    const actSheet = parsedSheets.find((s) => s.detectedKind === 'activities');
+    if (actSheet) {
+      extractedActivities = buildActivitiesFromRows(actSheet.rows, fileName, activityStageProvidedIds);
     }
   }
 
   // 2. Indicators (GAR)
-  let extractedIndicators: Indicator[] = [];
-  const indSheet = findSheetByNameOrHeaders(wb, [/indicateur/i, /\bgar\b/i], 'indicators');
-  if (indSheet) {
-    const indRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(indSheet, { defval: '' });
-    extractedIndicators = indRows
-      .filter((r) => formatCellString(pickField(r, ['Indicateur', 'Libellé', 'label'])).length > 0)
-      .map((r, idx) => {
-        const realized = parseOptionalNum(pickField(r, ['Réalisation', 'Realisation', 'Réalisé']));
-        return {
-          id: formatCellString(pickField(r, ['ID', 'id'])) || `IND-${String(idx + 1).padStart(2, '0')}`,
-          activityId: formatCellString(pickField(r, ['Activité', 'Activite', 'ActivityID'])) || extractedActivities[0]?.id || 'GEN',
-          level: normalizeGarLevel(formatCellString(pickField(r, ['Niveau GAR', 'Niveau'])) || 'Produit'),
-          label: formatCellString(pickField(r, ['Indicateur', 'Libellé', 'label'])),
-          baseline: parseOptionalNum(pickField(r, ['Référence', 'Baseline', 'Base'])),
-          target: parseOptionalNum(pickField(r, ['Cible', 'Target'])),
-          unit: formatCellString(pickField(r, ['Unité', 'Unite', 'Unit'])),
-          realized,
-          source: formatCellString(pickField(r, ['Source', 'Vérification'])) || 'À documenter',
-          verified: realized !== null,
-        };
-      });
-  }
+  const indSheet = parsedSheets.find((s) => s.detectedKind === 'indicators');
+  const extractedIndicators = indSheet
+    ? buildIndicatorsFromRows(indSheet.rows, extractedActivities[0]?.id || 'GEN')
+    : [];
 
-  // 3. Milestones (Programmation)
-  let extractedMilestones: Milestone[] = [];
-  const msSheet = findSheetByNameOrHeaders(wb, [/jalon/i, /programmation/i, /calendrier/i], 'milestones');
-  if (msSheet) {
-    const msRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(msSheet, { defval: '' });
-    extractedMilestones = msRows
-      .filter((r) => formatCellString(pickField(r, ['Livrable / Jalon', 'Livrable', 'Jalon', 'deliverable'])).length > 0)
-      .map((r, idx) => {
-        const isoDate = formatCellString(pickField(r, ['Date ISO', 'ISO', 'isoDate']));
-        const dateText = formatCellString(pickField(r, ['Date proposée', 'Date', 'dateText'])) || isoDate;
-        return {
-          id: formatCellString(pickField(r, ['ID', 'id'])) || `JAL-${String(idx + 1).padStart(2, '0')}`,
-          monthGroup: (formatCellString(pickField(r, ['Mois tableau', 'Mois', 'monthGroup'])) || 'MOIS').toUpperCase(),
-          activityCode: formatCellString(pickField(r, ['Code activité', 'Activité', 'activityCode'])) || 'A1',
-          label: formatCellString(pickField(r, ['Type', 'Libellé', 'Activité', 'label'])) || 'Jalon',
-          dateText,
-          isoDate: /^\d{4}-\d{2}-\d{2}$/.test(isoDate) ? isoDate : '',
-          deliverable: formatCellString(pickField(r, ['Livrable / Jalon', 'Livrable', 'Jalon', 'deliverable'])),
-          owner: formatCellString(pickField(r, ['Responsable', 'Porteur', 'owner'])) || 'Équipe projet',
-          zone: formatCellString(pickField(r, ['Zone', 'Commune'])),
-          mismatchMonth: /oui|true|1/i.test(formatCellString(pickField(r, ['Décalage', 'mismatchMonth']))),
-        };
-      });
-  }
+  // 3. Milestones
+  const msSheet = parsedSheets.find((s) => s.detectedKind === 'milestones');
+  const extractedMilestones = msSheet ? buildMilestonesFromRows(msSheet.rows) : [];
 
   // 4. Journal des Dépenses
-  let extractedJournal: JournalEntry[] = [];
-  const jrnSheet = findSheetByNameOrHeaders(wb, [/journal/i, /depense/i, /dépense/i, /financier/i], 'journal');
-  if (jrnSheet) {
-    const jrnRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(jrnSheet, { defval: '' });
-    extractedJournal = jrnRows
-      .filter((r) => parseOptionalNum(pickField(r, ['Montant (FCFA)', 'Montant', 'montant'])) !== null)
-      .map((r, idx) => {
-        const rawDate = formatCellString(pickField(r, ['Date']));
-        const rawBenef = formatCellString(pickField(r, ['Bénéficiaire', 'Beneficiaire', 'Prestataire']));
-        return {
-          row: parseOptionalNum(pickField(r, ['Ligne', 'L.', 'Row'])) ?? idx + 1,
-          date: /manquant/i.test(rawDate) ? '' : rawDate,
-          rubrique: formatCellString(pickField(r, ['Rubrique', 'Code rubrique'])) || `R.${idx + 1}`,
-          libelleRubrique: formatCellString(pickField(r, ['Libellé Rubrique', 'Libelle Rubrique', 'Catégorie'])),
-          beneficiaire: /manquant/i.test(rawBenef) ? '' : rawBenef,
-          libelleDepense: formatCellString(pickField(r, ['Libellé Dépense', 'Libelle Depense', 'Libellé', 'Description'])),
-          refPiece: formatCellString(pickField(r, ['Réf. pièce', 'Ref', 'Rubrique'])),
-          montant: parseOptionalNum(pickField(r, ['Montant (FCFA)', 'Montant', 'montant'])) ?? 0,
-          mode: formatCellString(pickField(r, ['Mode', 'Mode de paiement'])) || 'Espèces',
-          commentaires: formatCellString(pickField(r, ['Commentaires', 'N° pièce / chèque', 'Observations'])),
-        };
-      });
-  }
+  const jrnSheet = parsedSheets.find((s) => s.detectedKind === 'journal');
+  const extractedJournal = jrnSheet ? buildJournalFromRows(jrnSheet.rows) : [];
 
   // 5. Checklist d'audit
-  let extractedChecklist: AuditChecklistItem[] = [];
-  const chkSheet = findSheetByNameOrHeaders(wb, [/checklist/i, /piece/i, /pièce/i], 'checklist');
-  if (chkSheet) {
-    const chkRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(chkSheet, { defval: '' });
-    extractedChecklist = chkRows
-      .filter((r) => formatCellString(pickField(r, ['Pièce clé', 'Document', 'document'])).length > 0)
-      .map((r, idx) => {
-        const signedRaw = formatCellString(pickField(r, ['Signé', 'Signed']));
-        const statusRaw = formatCellString(pickField(r, ['Statut', 'Status'])) || 'Archivé';
-        const isSigned =
-          /oui|true|1|sign[ée]|archiv|v[ée]rifi|complet/i.test(signedRaw || statusRaw) &&
-          !/à signer/i.test(statusRaw) &&
-          !/non|false|0/i.test(signedRaw);
-        const status: AuditChecklistItem['status'] = /à signer/i.test(statusRaw)
-          ? 'À signer (p.13)'
-          : /v[ée]rifi/i.test(statusRaw)
-          ? 'Vérifié'
-          : /complet/i.test(statusRaw)
-          ? 'Complet / Joint'
-          : 'Archivé';
-        return {
-          id: formatCellString(pickField(r, ['ID', 'id'])) || `CHK-${String(idx + 1).padStart(2, '0')}`,
-          activityId: formatCellString(pickField(r, ['Activité ID', 'ActivityID', 'Activité'])) || extractedActivities[0]?.id || 'GEN',
-          activityLabel: formatCellString(pickField(r, ['Libellé Activité', 'Activité'])) || 'Document projet',
-          document: formatCellString(pickField(r, ['Pièce clé', 'Document', 'document'])),
-          status: isSigned ? status : 'À signer (p.13)',
-          signed: isSigned,
-          notes: formatCellString(pickField(r, ['Notes', 'Observations'])) || undefined,
-        };
-      });
-  }
+  const chkSheet = parsedSheets.find((s) => s.detectedKind === 'checklist');
+  const extractedChecklist = chkSheet
+    ? buildChecklistFromRows(chkSheet.rows, extractedActivities[0]?.id || 'GEN')
+    : [];
 
   // 6. Zones Géographiques
-  let extractedCommunes: GeoCommune[] = [];
-  const geoSheet = findSheetByNameOrHeaders(wb, [/zone/i, /geo/i, /géo/i, /commune/i], 'communes');
-  if (geoSheet) {
-    const geoRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(geoSheet, { defval: '' });
-    extractedCommunes = geoRows
-      .filter((r) => formatCellString(pickField(r, ['Commune', 'Nom', 'Zone'])).length > 0)
-      .map((r) => {
-        const lat = parseOptionalNum(pickField(r, ['Latitude', 'Lat'])) ?? 14.7167;
-        const lng = parseOptionalNum(pickField(r, ['Longitude', 'Lng', 'Lon'])) ?? -17.4677;
-        const actsRaw = formatCellString(pickField(r, ['Activités', 'Activites']));
-        const partnersRaw = formatCellString(pickField(r, ['Partenaires']));
-        return {
-          name: formatCellString(pickField(r, ['Commune', 'Nom', 'Zone'])),
-          dept: formatCellString(pickField(r, ['Département', 'Departement', 'Dept'])) || 'Non précisé',
-          region: formatCellString(pickField(r, ['Région', 'Region'])) || 'Non précisée',
-          lat,
-          lng,
-          color: '#0D9488',
-          sessionsA3: parseOptionalNum(pickField(r, ['Séances', 'Sessions'])) ?? 0,
-          benefF: parseOptionalNum(pickField(r, ['Femmes / Filles', 'Femmes', 'Filles'])),
-          benefH: parseOptionalNum(pickField(r, ['Hommes / Garçons', 'Garçons', 'Hommes'])),
-          benefPrevusNote: formatCellString(pickField(r, ['Note bénéficiaires', 'Note'])) || 'Zone importée',
-          activities: actsRaw ? actsRaw.split(/[,;]/).map((s) => s.trim()).filter(Boolean) : [],
-          partners: partnersRaw ? partnersRaw.split(/[,;]/).map((s) => s.trim()).filter(Boolean) : [],
-          budgetCommune: parseOptionalNum(pickField(r, ['Budget (FCFA)', 'Budget'])),
-          budgetNote: formatCellString(pickField(r, ['Note budget'])),
-        };
-      });
-  }
+  const geoSheet = parsedSheets.find((s) => s.detectedKind === 'communes');
+  const extractedCommunes = geoSheet ? buildCommunesFromRows(geoSheet.rows) : [];
 
   return {
     fileName,
     sheetNames,
+    parsedSheets,
     extractedActivities,
     extractedIndicators,
     extractedMilestones,
@@ -522,6 +995,6 @@ export function parseWorkbookMultiSheet(wb: XLSX.WorkBook, fileName: string): Mu
     extractedChecklist,
     extractedCommunes,
     activityStageProvidedIds,
-    previewRows: firstRows.slice(0, 10),
+    previewRows: firstSheetRows.slice(0, 10),
   };
 }

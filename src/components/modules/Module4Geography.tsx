@@ -19,6 +19,8 @@ interface Module4GeographyProps {
   onAssignCommune: (actId: string, commune: string) => void;
   onAddCommune: (commune: GeoCommune) => void;
   onDeleteCommune: (name: string) => void;
+  canEdit?: boolean;
+  canExport?: boolean;
 }
 
 const ZONE_COLORS = [
@@ -40,6 +42,8 @@ export const Module4Geography: React.FC<Module4GeographyProps> = ({
   onAssignCommune,
   onAddCommune,
   onDeleteCommune,
+  canEdit = true,
+  canExport = true,
 }) => {
   const [compareLevel, setCompareLevel] = useState<'commune' | 'dept' | 'region'>('commune');
   const [assignChoices, setAssignChoices] = useState<Record<string, string>>({});
@@ -309,17 +313,19 @@ export const Module4Geography: React.FC<Module4GeographyProps> = ({
               Ajoutez ou supprimez des communes/zones géographiques propres à « {projectName} » ({activeYear}) ou importez l’onglet Zones_Geographiques.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => setShowAddForm((s) => !s)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold whitespace-nowrap shrink-0"
-          >
-            {showAddForm ? <X className="w-3.5 h-3.5" /> : <PlusCircle className="w-3.5 h-3.5" />}
-            <span>{showAddForm ? 'Fermer' : '+ Ajouter une zone / commune'}</span>
-          </button>
+          {canEdit && (
+            <button
+              type="button"
+              onClick={() => setShowAddForm((s) => !s)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold whitespace-nowrap shrink-0"
+            >
+              {showAddForm ? <X className="w-3.5 h-3.5" /> : <PlusCircle className="w-3.5 h-3.5" />}
+              <span>{showAddForm ? 'Fermer' : '+ Ajouter une zone / commune'}</span>
+            </button>
+          )}
         </div>
 
-        {showAddForm && (
+        {canEdit && showAddForm && (
           <form onSubmit={handleCreateCommune} className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-700 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 text-xs">
             <label className="block space-y-1">
               <span className="font-semibold text-slate-600 dark:text-slate-300">Commune / Zone *</span>
@@ -495,9 +501,11 @@ export const Module4Geography: React.FC<Module4GeographyProps> = ({
                   <span>Recentrer les zones</span>
                 </button>
               )}
-              <button type="button" onClick={() => exportGeoCsv(communes)} className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0">
-                Export Géo CSV
-              </button>
+              {canExport && (
+                <button type="button" onClick={() => exportGeoCsv(communes)} className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0">
+                  Export Géo CSV
+                </button>
+              )}
             </div>
           </div>
           <div ref={mapContainerRef} className="w-full h-96 rounded-lg border border-slate-200 dark:border-slate-700 z-10" />
@@ -609,7 +617,7 @@ export const Module4Geography: React.FC<Module4GeographyProps> = ({
                   <th className="py-2.5 px-3 font-semibold text-right">Séances</th>
                   <th className="py-2.5 px-3 font-semibold text-right">Touchés (F/H)</th>
                   <th className="py-2.5 px-3 font-semibold text-right">Budget identifié</th>
-                  <th className="py-2.5 px-3 font-semibold text-right">Action</th>
+                  {canEdit && <th className="py-2.5 px-3 font-semibold text-right">Action</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -626,43 +634,45 @@ export const Module4Geography: React.FC<Module4GeographyProps> = ({
                     <td className="py-2 px-3 text-right font-mono-num">
                       {c.budgetCommune ? formatMoney(c.budgetCommune) : <span className="text-slate-400">Non ventilé</span>}
                     </td>
-                    <td className="py-2 px-3 text-right">
-                      {confirmDeleteName === c.name ? (
-                        <div className="inline-flex items-center gap-1">
+                    {canEdit && (
+                      <td className="py-2 px-3 text-right">
+                        {confirmDeleteName === c.name ? (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onDeleteCommune(c.name);
+                                setConfirmDeleteName(null);
+                              }}
+                              className="px-2 py-0.5 rounded bg-rose-600 text-white text-[11px] font-semibold"
+                            >
+                              Confirmer
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteName(null)}
+                              className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-[11px]"
+                            >
+                              Annuler
+                            </button>
+                          </div>
+                        ) : (
                           <button
                             type="button"
-                            onClick={() => {
-                              onDeleteCommune(c.name);
-                              setConfirmDeleteName(null);
-                            }}
-                            className="px-2 py-0.5 rounded bg-rose-600 text-white text-[11px] font-semibold"
+                            onClick={() => setConfirmDeleteName(c.name)}
+                            className="p-1 rounded text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+                            title="Supprimer cette zone"
                           >
-                            Confirmer
+                            <Trash2 className="w-3.5 h-3.5" />
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteName(null)}
-                            className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-[11px]"
-                          >
-                            Annuler
-                          </button>
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteName(c.name)}
-                          className="p-1 rounded text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30"
-                          title="Supprimer cette zone"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </td>
+                        )}
+                      </td>
+                    )}
                   </tr>
                 ))}
                 {tableRows.length === 0 && (
                   <tr>
-                    <td colSpan={8} className="py-6 text-center text-slate-400">
+                    <td colSpan={canEdit ? 8 : 7} className="py-6 text-center text-slate-400">
                       Aucune zone géographique configurée.
                     </td>
                   </tr>
@@ -747,28 +757,30 @@ export const Module4Geography: React.FC<Module4GeographyProps> = ({
                 <div>
                   <strong>{a.id}</strong> ({a.shortTitle}) : zone déclarée « {a.zones.join(', ') || 'non précisée'} » — aucune commune rattachée automatiquement.
                 </div>
-                <div className="flex items-center gap-2">
-                  <select
-                    value={assignChoices[a.id] || ''}
-                    onChange={(e) => setAssignChoices((prev) => ({ ...prev, [a.id]: e.target.value }))}
-                    className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1 text-xs"
-                  >
-                    <option value="">Choisir une zone...</option>
-                    {activeSourceCommunes.map((c) => (
-                      <option key={c.name} value={c.name}>
-                        {c.name} ({c.dept})
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    disabled={!assignChoices[a.id]}
-                    onClick={() => assignChoices[a.id] && onAssignCommune(a.id, assignChoices[a.id])}
-                    className="px-2.5 py-1 rounded-lg bg-teal-600 disabled:opacity-40 text-white font-semibold"
-                  >
-                    Rattacher
-                  </button>
-                </div>
+                {canEdit && (
+                  <div className="flex items-center gap-2">
+                    <select
+                      value={assignChoices[a.id] || ''}
+                      onChange={(e) => setAssignChoices((prev) => ({ ...prev, [a.id]: e.target.value }))}
+                      className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1 text-xs"
+                    >
+                      <option value="">Choisir une zone...</option>
+                      {activeSourceCommunes.map((c) => (
+                        <option key={c.name} value={c.name}>
+                          {c.name} ({c.dept})
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={!assignChoices[a.id]}
+                      onClick={() => assignChoices[a.id] && onAssignCommune(a.id, assignChoices[a.id])}
+                      className="px-2.5 py-1 rounded-lg bg-teal-600 disabled:opacity-40 text-white font-semibold"
+                    >
+                      Rattacher
+                    </button>
+                  </div>
+                )}
               </div>
             ))}
           </div>

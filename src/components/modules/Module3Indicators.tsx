@@ -9,6 +9,7 @@ interface Module3IndicatorsProps {
   onAddIndicator: (ind: Indicator) => void;
   onUpdateIndicator: (ind: Indicator) => void;
   onDeleteIndicator: (indicatorId: string) => void;
+  canEdit?: boolean;
 }
 
 const LEVELS: GarLevel[] = ['Activité', 'Produit', 'Résultat', 'Effet / Impact'];
@@ -19,6 +20,7 @@ export const Module3Indicators: React.FC<Module3IndicatorsProps> = ({
   onAddIndicator,
   onUpdateIndicator,
   onDeleteIndicator,
+  canEdit = true,
 }) => {
   const [levelFilter, setLevelFilter] = useState<string>('ALL');
   const [search, setSearch] = useState<string>('');
@@ -126,21 +128,23 @@ export const Module3Indicators: React.FC<Module3IndicatorsProps> = ({
               placeholder="Rechercher un indicateur..."
               className="text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 w-48"
             />
-            <button
-              type="button"
-              onClick={() => {
-                setNewActivityId(activities[0]?.id || 'GEN');
-                setShowCreateForm((v) => !v);
-              }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold whitespace-nowrap shrink-0"
-            >
-              <PlusCircle className="w-3.5 h-3.5" />
-              <span>Nouvel indicateur</span>
-            </button>
+            {canEdit && (
+              <button
+                type="button"
+                onClick={() => {
+                  setNewActivityId(activities[0]?.id || 'GEN');
+                  setShowCreateForm((v) => !v);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold whitespace-nowrap shrink-0"
+              >
+                <PlusCircle className="w-3.5 h-3.5" />
+                <span>Nouvel indicateur</span>
+              </button>
+            )}
           </div>
         </div>
 
-        {showCreateForm && (
+        {canEdit && showCreateForm && (
           <form
             onSubmit={handleCreate}
             className="mb-5 p-4 rounded-xl border border-teal-200/80 dark:border-teal-800/60 bg-slate-50/80 dark:bg-slate-800/40 space-y-3 text-xs"
@@ -273,12 +277,12 @@ export const Module3Indicators: React.FC<Module3IndicatorsProps> = ({
                 <th className="py-2.5 px-3 font-semibold text-right">Écart</th>
                 <th className="py-2.5 px-3 font-semibold text-right">Taux</th>
                 <th className="py-2.5 px-3 font-semibold">Source</th>
-                <th className="py-2.5 px-3 font-semibold text-right">Actions</th>
+                {canEdit && <th className="py-2.5 px-3 font-semibold text-right">Actions</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
               {filtered.map((i) => {
-                const isEditing = editingId === i.id && editDraft;
+                const isEditing = canEdit && editingId === i.id && editDraft;
                 const hasBoth = i.target !== null && i.realized !== null;
                 const gap = hasBoth ? (i.realized ?? 0) - (i.target ?? 0) : null;
                 const rate = hasBoth && (i.target ?? 0) > 0 ? Math.round(((i.realized ?? 0) / (i.target ?? 1)) * 100) : null;
@@ -364,57 +368,61 @@ export const Module3Indicators: React.FC<Module3IndicatorsProps> = ({
                         i.source
                       )}
                     </td>
-                    <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                      {isEditing ? (
-                        <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={saveEdit}
-                            className="p-1 rounded bg-teal-600 text-white hover:bg-teal-700"
-                            title="Enregistrer"
-                          >
-                            <Check className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingId(null);
-                              setEditDraft(null);
-                            }}
-                            className="p-1 rounded bg-slate-200 dark:bg-slate-700"
-                            title="Annuler"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => startEdit(i)}
-                            className="p-1 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
-                            title="Éditer l'indicateur"
-                          >
-                            <Edit3 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onDeleteIndicator(i.id)}
-                            className="p-1 rounded border border-rose-200 dark:border-rose-800 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30"
-                            title="Supprimer l'indicateur"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      )}
-                    </td>
+                    {canEdit && (
+                      <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                        {isEditing ? (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={saveEdit}
+                              className="p-1 rounded bg-teal-600 text-white hover:bg-teal-700"
+                              title="Enregistrer"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingId(null);
+                                setEditDraft(null);
+                              }}
+                              className="p-1 rounded bg-slate-200 dark:bg-slate-700"
+                              title="Annuler"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => startEdit(i)}
+                              className="p-1 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
+                              title="Éditer l'indicateur"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onDeleteIndicator(i.id)}
+                              className="p-1 rounded border border-rose-200 dark:border-rose-800 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+                              title="Supprimer l'indicateur"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )}
+                      </td>
+                    )}
                   </tr>
                 );
               })}
               {filtered.length === 0 && (
                 <tr>
-                  <td colSpan={9} className="py-8 text-center text-slate-500">
-                    Aucun indicateur enregistré pour ces critères. Cliquez sur « Nouvel indicateur » pour en ajouter un.
+                  <td colSpan={canEdit ? 9 : 8} className="py-8 text-center text-slate-500">
+                    {canEdit
+                      ? 'Aucun indicateur enregistré pour ces critères. Cliquez sur « Nouvel indicateur » pour en ajouter un.'
+                      : 'Aucun indicateur enregistré pour ces critères.'}
                   </td>
                 </tr>
               )}

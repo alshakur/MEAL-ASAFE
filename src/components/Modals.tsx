@@ -5,6 +5,8 @@ import { Activity, HistoryVersion, MealDataset, MealProject } from '../types/mea
 import { ComputedMealMetrics, formatDateFr, formatMoney } from '../utils/auditEngine';
 import { downloadExcelTemplate, downloadPeriodicReportHtml } from '../utils/exportUtils';
 import {
+  buildPayloadFromManualMapping,
+  ImportSheetKind,
   MultiSheetImportPayload,
   parseWorkbookMultiSheet,
   readWorkbookFromFile,
@@ -23,6 +25,27 @@ interface ImportModalProps {
   onError: (msg: string) => void;
 }
 
+function countPayloadItems(p: ImportPayload | null): number {
+  if (!p) return 0;
+  return (
+    p.extractedActivities.length +
+    p.extractedIndicators.length +
+    p.extractedMilestones.length +
+    p.extractedJournal.length +
+    p.extractedChecklist.length +
+    p.extractedCommunes.length
+  );
+}
+
+const TARGET_KIND_LABELS: Record<Exclude<ImportSheetKind, 'unknown'>, string> = {
+  activities: 'Activités MEAL',
+  indicators: 'Indicateurs GAR',
+  journal: 'Journal des dépenses',
+  milestones: 'Jalons / Programmation',
+  checklist: 'Checklist d’audit',
+  communes: 'Zones géographiques',
+};
+
 export const ImportModal: React.FC<ImportModalProps> = ({
   open,
   initialPayload,
@@ -32,12 +55,49 @@ export const ImportModal: React.FC<ImportModalProps> = ({
   onConfirm,
   onError,
 }) => {
+  const [rawPayload, setRawPayload] = useState<ImportPayload | null>(initialPayload);
   const [payload, setPayload] = useState<ImportPayload | null>(initialPayload);
   const [mode, setMode] = useState<'merge' | 'replace'>('merge');
+  const [useManualMapping, setUseManualMapping] = useState(false);
+  const [manualSheet, setManualSheet] = useState('');
+  const [manualKind, setManualKind] = useState<Exclude<ImportSheetKind, 'unknown'>>('activities');
+  const [manualLabelCol, setManualLabelCol] = useState('');
+  const [manualIdCol, setManualIdCol] = useState('');
+  const [manualAmountCol, setManualAmountCol] = useState('');
+  const [manualExtraCol, setManualExtraCol] = useState('');
 
   React.useEffect(() => {
+    setRawPayload(initialPayload);
     setPayload(initialPayload);
+    if (initialPayload && initialPayload.parsedSheets.length > 0) {
+      const first = initialPayload.parsedSheets[0];
+      setManualSheet(first.name);
+      setManualLabelCol(first.headers[0] || '');
+      setManualIdCol('');
+      setManualAmountCol('');
+      setManualExtraCol('');
+      setUseManualMapping(countPayloadItems(initialPayload) === 0 && first.headers.length > 0);
+    } else {
+      setUseManualMapping(false);
+      setManualSheet('');
+      setManualLabelCol('');
+    }
   }, [initialPayload, open]);
+
+  const activeSheetMeta = rawPayload?.parsedSheets.find((s) => s.name === manualSheet) || rawPayload?.parsedSheets[0];
+
+  React.useEffect(() => {
+    if (!rawPayload || !useManualMapping || !activeSheetMeta || !manualLabelCol) return;
+    const mapped = buildPayloadFromManualMapping(rawPayload, {
+      sheetName: activeSheetMeta.name,
+      targetKind: manualKind,
+      labelColumn: manualLabelCol,
+      idColumn: manualIdCol || undefined,
+      amountOrValueColumn: manualAmountCol || undefined,
+      statusOrZoneColumn: manualExtraCol || undefined,
+    });
+    setPayload(mapped);
+  }, [rawPayload, useManualMapping, activeSheetMeta, manualKind, manualLabelCol, manualIdCol, manualAmountCol, manualExtraCol]);
 
   if (!open) return null;
 
@@ -47,20 +107,40 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     if (!file) return;
     try {
       const wb = await readWorkbookFromFile(file);
-      setPayload(parseWorkbookMultiSheet(wb, file.name));
+      const parsed = parseWorkbookMultiSheet(wb, file.name);
+      setRawPayload(parsed);
+      setPayload(parsed);
+      const first = parsed.parsedSheets[0];
+      if (first) {
+        setManualSheet(first.name);
+        setManualLabelCol(first.headers[0] || '');
+        setManualIdCol('');
+        setManualAmountCol('');
+        setManualExtraCol('');
+        setUseManualMapping(countPayloadItems(parsed) === 0 && first.headers.length > 0);
+      }
     } catch (err) {
       onError(`Erreur de lecture du fichier : ${(err as Error).message}`);
     }
   };
 
-  const cols = payload && payload.previewRows.length > 0 ? Object.keys(payload.previewRows[0]).slice(0, 7) : ['ID', 'Activité', 'Statut'];
-  const totalRecognized =
-    (payload?.extractedActivities.length || 0) +
-    (payload?.extractedIndicators.length || 0) +
-    (payload?.extractedMilestones.length || 0) +
-    (payload?.extractedJournal.length || 0) +
-    (payload?.extractedChecklist.length || 0) +
-    (payload?.extractedCommunes.length || 0);
+  const cols =
+    payload && payload.previewRows.length > 0
+      ? Object.keys(payload.previewRows[0]).slice(0, 7)
+      : ['ID', 'Activité', 'Statut'];
+  const totalRecognized = countPayloadItems(payload);
+
+  const handleConfirmClick = () => {
+    if (!payload) {
+      onError('Veuillez d’abord sélectionner un fichier .xlsx ou .csv.');
+      return;
+    }
+    if (totalRecognized === 0) {
+      onError('Aucune ligne reconnue. Activez l’affectation manuelle des colonnes ci-dessus.');
+      return;
+    }
+    onConfirm(payload, mode);
+  };
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4">
@@ -100,7 +180,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
           {payload && (
             <div className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 tabular-nums">
-                <div className="p-3 rounded-lg bg-slate-100 dark:bg-slate-800">
+                <div className="p-3 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200">
                   <strong>Feuilles ({payload.sheetNames.length}) :</strong> {payload.sheetNames.join(', ')}
                 </div>
                 <div className="p-3 rounded-lg bg-teal-50 dark:bg-teal-950/30 text-teal-800 dark:text-teal-300">
@@ -110,6 +190,133 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                   <strong>Pièces &amp; Géo :</strong> {payload.extractedChecklist.length} pièce(s) · {payload.extractedCommunes.length} zone(s)
                 </div>
               </div>
+
+              {rawPayload && rawPayload.parsedSheets.some((s) => s.headers.length > 0) && (
+                <div className="rounded-xl border border-slate-200 dark:border-slate-700 p-4 space-y-3 bg-slate-50/70 dark:bg-slate-800/40">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-semibold text-slate-800 dark:text-slate-100">
+                      {totalRecognized === 0
+                        ? 'Colonnes non reconnues automatiquement — choisissez votre correspondance :'
+                        : 'Correspondance des colonnes (optionnel si détection automatique correcte)'}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = !useManualMapping;
+                        setUseManualMapping(next);
+                        if (!next && rawPayload) setPayload(rawPayload);
+                      }}
+                      className="px-2.5 py-1 rounded-md border border-slate-300 dark:border-slate-600 text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200"
+                    >
+                      {useManualMapping ? 'Revenir à la détection auto' : 'Mapper manuellement'}
+                    </button>
+                  </div>
+
+                  {useManualMapping && activeSheetMeta && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                      <label className="space-y-1">
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">Feuille source</span>
+                        <select
+                          value={activeSheetMeta.name}
+                          onChange={(e) => {
+                            const s = rawPayload.parsedSheets.find((sh) => sh.name === e.target.value);
+                            setManualSheet(e.target.value);
+                            setManualLabelCol(s?.headers[0] || '');
+                            setManualIdCol('');
+                            setManualAmountCol('');
+                            setManualExtraCol('');
+                          }}
+                          className="w-full rounded-md border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs"
+                        >
+                          {rawPayload.parsedSheets.map((s) => (
+                            <option key={s.name} value={s.name}>
+                              {s.name} ({s.rows.length} lignes)
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label className="space-y-1">
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">Type de données cible</span>
+                        <select
+                          value={manualKind}
+                          onChange={(e) => setManualKind(e.target.value as Exclude<ImportSheetKind, 'unknown'>)}
+                          className="w-full rounded-md border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs"
+                        >
+                          {(Object.keys(TARGET_KIND_LABELS) as Array<Exclude<ImportSheetKind, 'unknown'>>).map((k) => (
+                            <option key={k} value={k}>
+                              {TARGET_KIND_LABELS[k]}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label className="space-y-1">
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">Colonne libellé / nom *</span>
+                        <select
+                          value={manualLabelCol}
+                          onChange={(e) => setManualLabelCol(e.target.value)}
+                          className="w-full rounded-md border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs"
+                        >
+                          {activeSheetMeta.headers.map((h) => (
+                            <option key={h} value={h}>
+                              {h}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label className="space-y-1">
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">Colonne ID / Rubrique (opt.)</span>
+                        <select
+                          value={manualIdCol}
+                          onChange={(e) => setManualIdCol(e.target.value)}
+                          className="w-full rounded-md border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs"
+                        >
+                          <option value="">— Auto —</option>
+                          {activeSheetMeta.headers.map((h) => (
+                            <option key={h} value={h}>
+                              {h}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label className="space-y-1">
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">Colonne montant / valeur (opt.)</span>
+                        <select
+                          value={manualAmountCol}
+                          onChange={(e) => setManualAmountCol(e.target.value)}
+                          className="w-full rounded-md border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs"
+                        >
+                          <option value="">— Aucune —</option>
+                          {activeSheetMeta.headers.map((h) => (
+                            <option key={h} value={h}>
+                              {h}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label className="space-y-1">
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">Colonne statut / cible / zone (opt.)</span>
+                        <select
+                          value={manualExtraCol}
+                          onChange={(e) => setManualExtraCol(e.target.value)}
+                          className="w-full rounded-md border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs"
+                        >
+                          <option value="">— Aucune —</option>
+                          {activeSheetMeta.headers.map((h) => (
+                            <option key={h} value={h}>
+                              {h}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div>
                 <div className="font-semibold mb-1.5 text-slate-700 dark:text-slate-200">Mode d'intégration et gestion des doublons :</div>
@@ -127,7 +334,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
 
               <div className="border border-slate-200 dark:border-slate-700 rounded-xl overflow-hidden">
                 <div className="bg-slate-50/90 dark:bg-slate-800/80 px-3 py-2 font-semibold border-b border-slate-200 dark:border-slate-700">
-                  Prévisualisation de la première feuille (10 premières lignes)
+                  Prévisualisation des données (10 premières lignes)
                 </div>
                 <div className="overflow-x-auto max-h-56">
                   <table className="w-full text-left text-[11px]">
@@ -158,18 +365,27 @@ export const ImportModal: React.FC<ImportModalProps> = ({
           )}
         </div>
 
-        <div className="px-6 py-4 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end gap-2 bg-slate-50 dark:bg-slate-800/50">
-          <button type="button" onClick={onClose} className="px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium">
-            Annuler
-          </button>
-          <button
-            type="button"
-            disabled={!payload || totalRecognized === 0}
-            onClick={() => payload && onConfirm(payload, mode)}
-            className="px-4 py-2 rounded-lg bg-teal-600 disabled:opacity-40 hover:bg-teal-700 text-white text-xs font-semibold"
-          >
-            Valider et actualiser le tableau de bord
-          </button>
+        <div className="px-6 py-4 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 bg-slate-50 dark:bg-slate-800/50">
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+            {!payload
+              ? 'Aucun fichier chargé.'
+              : totalRecognized === 0
+              ? 'Activez « Mapper manuellement » ci-dessus pour associer vos colonnes.'
+              : `${totalRecognized} élément(s) prêt(s) à mettre à jour le tableau de bord.`}
+          </div>
+          <div className="flex items-center gap-2">
+            <button type="button" onClick={onClose} className="px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium">
+              Annuler
+            </button>
+            <button
+              type="button"
+              disabled={!payload || totalRecognized === 0}
+              onClick={handleConfirmClick}
+              className="px-4 py-2 rounded-lg bg-teal-600 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-teal-700 text-white text-xs font-semibold"
+            >
+              Valider et actualiser le tableau de bord
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -179,23 +395,38 @@ export const ImportModal: React.FC<ImportModalProps> = ({
 interface HistoryModalProps {
   open: boolean;
   history: HistoryVersion[];
+  readOnly?: boolean;
   onClose: () => void;
   onRestore: (idx: number) => void;
   onResetInitial: () => void;
 }
 
-export const HistoryModal: React.FC<HistoryModalProps> = ({ open, history, onClose, onRestore, onResetInitial }) => {
+export const HistoryModal: React.FC<HistoryModalProps> = ({
+  open,
+  history,
+  readOnly = false,
+  onClose,
+  onRestore,
+  onResetInitial,
+}) => {
   if (!open) return null;
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4">
       <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 max-w-2xl w-full max-h-[85vh] flex flex-col shadow-2xl overflow-hidden">
         <div className="px-6 py-4 border-b border-white/10 flex items-center justify-between bg-[#091E3A] text-white">
-          <h3 className="text-sm font-bold">Historique des importations &amp; restauration de version</h3>
+          <h3 className="text-sm font-bold">
+            {readOnly ? 'Historique des importations (consultation)' : 'Historique des importations & restauration de version'}
+          </h3>
           <button type="button" onClick={onClose} className="p-1 rounded-lg hover:bg-white/10">
             <X className="w-5 h-5" />
           </button>
         </div>
         <div className="p-6 overflow-y-auto space-y-3 text-xs">
+          {readOnly && (
+            <div className="p-3 rounded-lg border border-amber-300/70 dark:border-amber-700/60 bg-amber-50/80 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200">
+              Mode consultation : la restauration de versions antérieures et la réinitialisation sont réservées au Chargé S&amp;E.
+            </div>
+          )}
           {history.map((h, idx) => (
             <div key={`${h.versionId}-${idx}`} className="p-3 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-3">
               <div>
@@ -206,24 +437,32 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({ open, history, onClo
                   {new Date(h.timestamp).toLocaleString('fr-FR')} · {h.activitiesCount} activité(s)
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => onRestore(idx)}
-                className="px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold shrink-0"
-              >
-                Restaurer
-              </button>
+              {!readOnly && (
+                <button
+                  type="button"
+                  onClick={() => onRestore(idx)}
+                  className="px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold shrink-0"
+                >
+                  Restaurer
+                </button>
+              )}
             </div>
           ))}
         </div>
         <div className="px-6 py-3 border-t border-slate-200 dark:border-slate-800 flex justify-between items-center bg-slate-50 dark:bg-slate-800/50">
-          <button
-            type="button"
-            onClick={onResetInitial}
-            className="px-3 py-1.5 rounded-lg border border-rose-300 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs font-semibold"
-          >
-            Réinitialiser aux données initiales Excel
-          </button>
+          {!readOnly ? (
+            <button
+              type="button"
+              onClick={onResetInitial}
+              className="px-3 py-1.5 rounded-lg border border-rose-300 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs font-semibold"
+            >
+              Réinitialiser aux données initiales Excel
+            </button>
+          ) : (
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+              {history.length} version(s) archivée(s)
+            </span>
+          )}
           <button type="button" onClick={onClose} className="px-4 py-1.5 rounded-lg bg-[#0B2545] text-white text-xs font-semibold">
             Fermer
           </button>

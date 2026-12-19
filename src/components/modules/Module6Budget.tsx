@@ -15,6 +15,8 @@ interface Module6BudgetProps {
   onUpdateJournalEntry: (row: number, updates: Partial<Pick<JournalEntry, 'date' | 'beneficiaire' | 'commentaires'>>) => void;
   onAddJournalEntry: (entry: Omit<JournalEntry, 'row'>) => void;
   onDeleteJournalEntry: (row: number) => void;
+  canEdit?: boolean;
+  canExport?: boolean;
 }
 
 export const Module6Budget: React.FC<Module6BudgetProps> = ({
@@ -26,6 +28,8 @@ export const Module6Budget: React.FC<Module6BudgetProps> = ({
   onUpdateJournalEntry,
   onAddJournalEntry,
   onDeleteJournalEntry,
+  canEdit = true,
+  canExport = true,
 }) => {
   const [journalSearch, setJournalSearch] = useState('');
   const [journalMode, setJournalMode] = useState('ALL');
@@ -414,26 +418,30 @@ export const Module6Budget: React.FC<Module6BudgetProps> = ({
               placeholder="Filtrer rubrique, bénéficiaire..."
               className="text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 w-44"
             />
-            <button
-              type="button"
-              onClick={() => setShowAddEntry((v) => !v)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold whitespace-nowrap shrink-0"
-            >
-              <PlusCircle className="w-3.5 h-3.5" />
-              <span>Ajouter une écriture</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => exportIncompleteJournalCsv(dataset)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold whitespace-nowrap shrink-0"
-            >
-              <Download className="w-3.5 h-3.5 text-teal-600" />
-              <span>Export à corriger</span>
-            </button>
+            {canEdit && (
+              <button
+                type="button"
+                onClick={() => setShowAddEntry((v) => !v)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold whitespace-nowrap shrink-0"
+              >
+                <PlusCircle className="w-3.5 h-3.5" />
+                <span>Ajouter une écriture</span>
+              </button>
+            )}
+            {canExport && (
+              <button
+                type="button"
+                onClick={() => exportIncompleteJournalCsv(dataset)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold whitespace-nowrap shrink-0"
+              >
+                <Download className="w-3.5 h-3.5 text-teal-600" />
+                <span>Export à corriger</span>
+              </button>
+            )}
           </div>
         </div>
 
-        {showAddEntry && (
+        {canEdit && showAddEntry && (
           <form
             onSubmit={handleCreateEntry}
             className="mb-4 p-4 rounded-xl border border-teal-200/80 dark:border-teal-800/60 bg-slate-50/80 dark:bg-slate-800/40 space-y-3 text-xs"
@@ -548,13 +556,13 @@ export const Module6Budget: React.FC<Module6BudgetProps> = ({
                 <th className="py-2.5 px-2.5 font-semibold">Libellé / Réf. pièce</th>
                 <th className="py-2.5 px-2.5 font-semibold">Mode</th>
                 <th className="py-2.5 px-2.5 font-semibold text-right">Montant</th>
-                <th className="py-2.5 px-2.5 font-semibold text-right">Action</th>
+                {canEdit && <th className="py-2.5 px-2.5 font-semibold text-right">Action</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
               {filteredJournal.map((e) => {
                 const incomplete = !e.date.trim() || !e.beneficiaire.trim();
-                const isEditing = editingRow === e.row;
+                const isEditing = canEdit && editingRow === e.row;
                 return (
                   <tr key={e.row} className={incomplete ? 'bg-amber-50/50 dark:bg-amber-950/20' : ''}>
                     <td className="py-2 px-2 font-mono-num text-slate-400">#{e.row}</td>
@@ -607,54 +615,58 @@ export const Module6Budget: React.FC<Module6BudgetProps> = ({
                     </td>
                     <td className="py-2 px-2 whitespace-nowrap">{e.mode}</td>
                     <td className="py-2 px-2 text-right font-semibold font-mono-num whitespace-nowrap">{formatMoney(e.montant)}</td>
-                    <td className="py-2 px-2 text-right whitespace-nowrap">
-                      {isEditing ? (
-                        <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => saveEdit(e.row)}
-                            className="p-1 rounded bg-teal-600 text-white hover:bg-teal-700"
-                            title="Enregistrer"
-                          >
-                            <Check className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setEditingRow(null)}
-                            className="p-1 rounded bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200"
-                            title="Annuler"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => startEdit(e)}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-medium"
-                          >
-                            <Edit3 className="w-3 h-3" />
-                            <span>{incomplete ? 'Compléter' : 'Éditer'}</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onDeleteJournalEntry(e.row)}
-                            className="p-1 rounded border border-rose-200 dark:border-rose-800 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30"
-                            title="Supprimer cette écriture"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
-                        </div>
-                      )}
-                    </td>
+                    {canEdit && (
+                      <td className="py-2 px-2 text-right whitespace-nowrap">
+                        {isEditing ? (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => saveEdit(e.row)}
+                              className="p-1 rounded bg-teal-600 text-white hover:bg-teal-700"
+                              title="Enregistrer"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingRow(null)}
+                              className="p-1 rounded bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200"
+                              title="Annuler"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => startEdit(e)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-medium"
+                            >
+                              <Edit3 className="w-3 h-3" />
+                              <span>{incomplete ? 'Compléter' : 'Éditer'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onDeleteJournalEntry(e.row)}
+                              className="p-1 rounded border border-rose-200 dark:border-rose-800 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+                              title="Supprimer cette écriture"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+                        )}
+                      </td>
+                    )}
                   </tr>
                 );
               })}
               {filteredJournal.length === 0 && (
                 <tr>
-                  <td colSpan={8} className="py-6 text-center text-slate-500 dark:text-slate-400">
-                    Aucune écriture comptable enregistrée. Cliquez sur « Ajouter une écriture » ou importez un journal Excel.
+                  <td colSpan={canEdit ? 8 : 7} className="py-6 text-center text-slate-500 dark:text-slate-400">
+                    {canEdit
+                      ? 'Aucune écriture comptable enregistrée. Cliquez sur « Ajouter une écriture » ou importez un journal Excel.'
+                      : 'Aucune écriture comptable enregistrée.'}
                   </td>
                 </tr>
               )}
