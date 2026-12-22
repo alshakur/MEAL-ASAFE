@@ -12,6 +12,7 @@ import {
   Moon,
   ShieldCheck,
   Sun,
+  UserPlus,
 } from 'lucide-react';
 import { ROLE_PERMISSIONS } from '../utils/permissions';
 import { isStaticApiUnavailable, parseJsonResponse, resolveApiUrl } from '../utils/api';
@@ -57,6 +58,8 @@ interface LoginPageProps {
   cloudSyncing?: boolean;
   onCloudSignIn?: () => void;
   onCloudSignOut?: () => void;
+  onCloudEmailSignIn?: (email: string, password: string) => Promise<void>;
+  onCloudRegister?: (email: string, password: string) => Promise<void>;
 }
 
 export const LoginPage: React.FC<LoginPageProps> = ({
@@ -74,6 +77,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   cloudSyncing = false,
   onCloudSignIn,
   onCloudSignOut,
+  onCloudEmailSignIn,
+  onCloudRegister,
 }) => {
   const [selectedRole, setSelectedRole] = useState<ProtectedRole>('me');
   const [statusLoading, setStatusLoading] = useState(true);
@@ -87,6 +92,58 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [cloudEmail, setCloudEmail] = useState('');
+  const [cloudPassword, setCloudPassword] = useState('');
+  const [cloudAuthError, setCloudAuthError] = useState<string | null>(null);
+  const [cloudAuthMessage, setCloudAuthMessage] = useState<string | null>(null);
+  const [cloudAuthSubmitting, setCloudAuthSubmitting] = useState(false);
+
+  const handleCloudEmailAction = async (action: 'login' | 'register') => {
+    setCloudAuthError(null);
+    setCloudAuthMessage(null);
+    if (!cloudEmail.trim() || !cloudPassword) {
+      setCloudAuthError('Saisissez votre adresse e-mail et votre mot de passe.');
+      return;
+    }
+    if (action === 'register' && cloudPassword.length < 6) {
+      setCloudAuthError('Le mot de passe doit contenir au moins 6 caractères.');
+      return;
+    }
+
+    const handler = action === 'register' ? onCloudRegister : onCloudEmailSignIn;
+    if (!handler) return;
+
+    setCloudAuthSubmitting(true);
+    try {
+      await handler(cloudEmail, cloudPassword);
+      setCloudPassword('');
+      if (action === 'register') {
+        setCloudAuthMessage(
+          'Compte créé. Consultez votre boîte e-mail et vérifiez votre adresse avant de vous connecter.'
+        );
+      }
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      const errorMessages: Record<string, string> = {
+        'auth/email-already-in-use': 'Un compte existe déjà pour cette adresse e-mail.',
+        'auth/invalid-email': 'Cette adresse e-mail est invalide.',
+        'auth/weak-password': 'Le mot de passe doit contenir au moins 6 caractères.',
+        'auth/invalid-credential': 'Adresse e-mail ou mot de passe incorrect.',
+        'auth/user-disabled': 'Ce compte a été désactivé.',
+        'auth/too-many-requests': 'Trop de tentatives. Réessayez plus tard.',
+        'auth/operation-not-allowed':
+          'L’inscription par e-mail n’est pas activée dans la configuration Firebase.',
+        'auth/network-request-failed': 'Connexion réseau impossible. Vérifiez votre connexion.',
+      };
+      setCloudAuthError(
+        err instanceof Error && !code
+          ? err.message
+          : errorMessages[code || ''] || 'Échec de l’authentification. Réessayez.'
+      );
+    } finally {
+      setCloudAuthSubmitting(false);
+    }
+  };
 
   const fetchAuthStatus = useCallback(async () => {
     setStatusLoading(true);
@@ -604,7 +661,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
           </div>
 
           {/* Visitor Read-Only Entry & Optional Firebase Cloud Auth */}
-          <div className="space-y-2.5 pt-4 border-t border-slate-200 dark:border-slate-400/12">
+          <div className="space-y-3 pt-4 border-t border-slate-200 dark:border-slate-400/12">
             <button
               type="button"
               onClick={onEnterVisitor}
@@ -615,13 +672,11 @@ export const LoginPage: React.FC<LoginPageProps> = ({
             </button>
 
             {onCloudSignIn && (
-              <div className="flex items-center justify-between gap-3 px-1 pt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                <div className="flex items-center gap-1.5 min-w-0">
+              <div className="space-y-2.5">
+                <div className="flex items-center gap-1.5 px-1 text-[11px] text-slate-500 dark:text-slate-400">
                   <Cloud className={`w-3.5 h-3.5 shrink-0 ${cloudUserEmail ? 'text-emerald-400' : 'text-slate-400'}`} />
                   <span className="truncate">
-                    {cloudUserEmail
-                      ? `Cloud Google : ${cloudUserEmail}`
-                      : 'Cloud Firestore & IA (Google) optionnel'}
+                    {cloudUserEmail ? `Cloud : ${cloudUserEmail}` : 'Cloud Firestore & IA (optionnel)'}
                   </span>
                 </div>
                 {cloudUserEmail && onCloudSignOut ? (
@@ -634,15 +689,73 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                     <span>Délier</span>
                   </button>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={onCloudSignIn}
-                    disabled={!cloudAuthReady || cloudSyncing}
-                    className="inline-flex items-center gap-1 text-teal-600 dark:text-teal-400 hover:text-teal-500 font-semibold whitespace-nowrap shrink-0 transition-colors disabled:opacity-50"
-                  >
-                    {cloudSyncing && <Loader2 className="w-3 h-3 animate-spin" />}
-                    <span>Connecter Google</span>
-                  </button>
+                  <>
+                    {onCloudEmailSignIn && onCloudRegister && (
+                      <div className="space-y-2">
+                        <input
+                          type="email"
+                          name="cloudEmail"
+                          autoComplete="email"
+                          aria-label="Adresse e-mail du compte cloud"
+                          placeholder="Adresse e-mail"
+                          value={cloudEmail}
+                          onChange={(e) => setCloudEmail(e.target.value)}
+                          disabled={!cloudAuthReady || cloudAuthSubmitting || cloudSyncing}
+                          className="w-full rounded-lg border border-slate-300 dark:border-slate-400/20 bg-white dark:bg-[#060D17] text-slate-900 dark:text-white px-3 py-2 text-xs focus:border-teal-500 transition-colors"
+                        />
+                        <input
+                          type="password"
+                          name="cloudPassword"
+                          autoComplete="current-password"
+                          aria-label="Mot de passe du compte cloud"
+                          placeholder="Mot de passe (6 caractères minimum)"
+                          value={cloudPassword}
+                          onChange={(e) => setCloudPassword(e.target.value)}
+                          disabled={!cloudAuthReady || cloudAuthSubmitting || cloudSyncing}
+                          className="w-full rounded-lg border border-slate-300 dark:border-slate-400/20 bg-white dark:bg-[#060D17] text-slate-900 dark:text-white px-3 py-2 text-xs focus:border-teal-500 transition-colors"
+                        />
+                        {cloudAuthError && (
+                          <p role="alert" className="text-[11px] text-rose-600 dark:text-rose-300">
+                            {cloudAuthError}
+                          </p>
+                        )}
+                        {cloudAuthMessage && (
+                          <p role="status" className="text-[11px] text-emerald-700 dark:text-emerald-300">
+                            {cloudAuthMessage}
+                          </p>
+                        )}
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void handleCloudEmailAction('login')}
+                            disabled={!cloudAuthReady || cloudAuthSubmitting || cloudSyncing}
+                            className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-teal-600 px-3 py-2 text-[11px] font-semibold text-white hover:bg-teal-700 disabled:opacity-50"
+                          >
+                            {cloudAuthSubmitting && <Loader2 className="w-3 h-3 animate-spin" />}
+                            Connexion e-mail
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleCloudEmailAction('register')}
+                            disabled={!cloudAuthReady || cloudAuthSubmitting || cloudSyncing}
+                            className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-400/20 px-3 py-2 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-white/[0.04] disabled:opacity-50"
+                          >
+                            <UserPlus className="w-3 h-3" />
+                            Créer un compte
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      onClick={onCloudSignIn}
+                      disabled={!cloudAuthReady || cloudSyncing || cloudAuthSubmitting}
+                      className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-400/20 px-3 py-2 text-[11px] font-semibold text-teal-600 dark:text-teal-400 hover:bg-slate-50 dark:hover:bg-white/[0.04] disabled:opacity-50"
+                    >
+                      {cloudSyncing && <Loader2 className="w-3 h-3 animate-spin" />}
+                      Connecter avec Google
+                    </button>
+                  </>
                 )}
               </div>
             )}

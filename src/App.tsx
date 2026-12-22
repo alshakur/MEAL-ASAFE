@@ -37,7 +37,13 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { auth, signInWithGoogle, signOutUser } from './firebase';
+import {
+  auth,
+  registerWithEmailPassword,
+  signInWithEmailPassword,
+  signInWithGoogle,
+  signOutUser,
+} from './firebase';
 import {
   ensureUserWorkspace,
   loadCloudPortfolio,
@@ -365,9 +371,18 @@ export default function App() {
   // Monitor Firebase Auth state & hydrate/merge cloud portfolio on sign-in
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
-      setCloudUser(user);
       setAuthReady(true);
 
+      if (user && !user.emailVerified) {
+        setCloudUser(null);
+        setCloudHydrated(false);
+        setSyncStatus('local');
+        setLastSyncedAt(null);
+        resetCloudSessionCaches();
+        return;
+      }
+
+      setCloudUser(user);
       if (!user) {
         setCloudHydrated(false);
         setSyncStatus('local');
@@ -545,6 +560,27 @@ export default function App() {
       }
       setSyncStatus('error');
       notify(`Échec de connexion Google : ${(err as Error).message}`);
+    }
+  };
+
+  const handleCloudEmailSignIn = async (email: string, password: string) => {
+    try {
+      setSyncStatus('syncing');
+      await signInWithEmailPassword(email, password);
+    } catch (err) {
+      setSyncStatus('local');
+      throw err;
+    }
+  };
+
+  const handleCloudRegister = async (email: string, password: string) => {
+    try {
+      setSyncStatus('syncing');
+      await registerWithEmailPassword(email, password);
+      setSyncStatus('local');
+    } catch (err) {
+      setSyncStatus('local');
+      throw err;
     }
   };
 
@@ -1519,6 +1555,8 @@ export default function App() {
           cloudSyncing={syncStatus === 'syncing'}
           onCloudSignIn={() => void handleCloudSignIn()}
           onCloudSignOut={() => void handleCloudSignOut()}
+          onCloudEmailSignIn={handleCloudEmailSignIn}
+          onCloudRegister={handleCloudRegister}
         />
         {toastMsg && (
           <div className="no-print fixed bottom-5 right-5 z-50 px-4 py-3 rounded-xl bg-[#091E3A] text-white text-xs font-medium shadow-xl border border-teal-500/40 flex items-center gap-2">

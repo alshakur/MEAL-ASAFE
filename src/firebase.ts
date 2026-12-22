@@ -1,5 +1,14 @@
 import { FirebaseApp, FirebaseOptions, getApp, getApps, initializeApp } from 'firebase/app';
-import { Auth, getAuth, GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
+import {
+  Auth,
+  createUserWithEmailAndPassword,
+  getAuth,
+  GoogleAuthProvider,
+  sendEmailVerification,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+} from 'firebase/auth';
 import {
   doc,
   Firestore,
@@ -144,6 +153,25 @@ void testConnection();
 
 export async function signInWithGoogle() {
   return signInWithPopup(auth, googleProvider);
+}
+
+export async function registerWithEmailPassword(email: string, password: string): Promise<void> {
+  const { user } = await createUserWithEmailAndPassword(auth, email.trim(), password);
+  try {
+    await sendEmailVerification(user);
+  } catch (error) {
+    await signOut(auth);
+    throw error;
+  }
+  await signOut(auth);
+}
+
+export async function signInWithEmailPassword(email: string, password: string): Promise<void> {
+  const { user } = await signInWithEmailAndPassword(auth, email.trim(), password);
+  if (!user.emailVerified) {
+    await signOut(auth);
+    throw new Error('Veuillez vérifier votre adresse e-mail avant de vous connecter.');
+  }
 }
 
 export async function signOutUser() {
